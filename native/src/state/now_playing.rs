@@ -22,8 +22,9 @@ pub struct NowPlaying {
     pub commercials: Vec<f64>,
     pub manifest_url: Option<String>,
     pub resume_time: f64,
-    /// `None` means live (no resume/watched-mutation support), matching the
-    /// old store's `recordingKind: 'episode' | 'movie' | null`.
+    /// Episode or movie for recordings; `None` for live channels and
+    /// library videos. Whether the position syncs is decided by `live`,
+    /// not by this.
     pub recording_kind: Option<RecordingKind>,
     /// A live channel rather than a recording or library video — no
     /// playback speed control, since there's nothing ahead to speed into.

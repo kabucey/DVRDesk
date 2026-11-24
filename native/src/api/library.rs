@@ -1,7 +1,7 @@
 //! Rust equivalent of `api/library.ts` — Channels DVR's "Library"/custom
-//! video groups feature. No mutation endpoints exist for these at all
-//! (confirmed against the real API — no watched/trash for library videos),
-//! so unlike `api/recordings.rs` this is read-only.
+//! video groups feature. Read-only here: library videos are still DVR
+//! files (`/dvr/files/{id}`), so their playback position, watched state and
+//! deletion go through the shared calls in `api/recordings.rs`.
 
 use super::types::{Video, VideoGroup};
 

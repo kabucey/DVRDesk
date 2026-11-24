@@ -10,6 +10,7 @@ use egui::{
 };
 
 use super::layout;
+use super::SortOrder;
 use crate::theme::{self, palette};
 
 /// Material Design Icons from the Nerd Font (nf-md-*). A catalog: not every
@@ -366,4 +367,50 @@ mod tests {
         let (_, narrow_h) = run_header(300.0, "A rather long page title");
         assert!(narrow_h > wide_h + 20.0, "narrow {narrow_h} vs wide {wide_h}");
     }
+}
+
+/// One compact sort control: the direction glyph and the current field on
+/// the button, the fields and the direction in its menu. Returns true when
+/// either changed.
+pub fn sort_menu<F: Copy + PartialEq>(
+    ui: &mut Ui,
+    tooltip: &str,
+    field: &mut F,
+    order: &mut SortOrder,
+    all: &[F],
+    label: fn(F) -> &'static str,
+    default_order: fn(F) -> SortOrder,
+) -> bool {
+    let p = palette();
+    let glyph = match order {
+        SortOrder::Asc => icon::SORT_ASC,
+        SortOrder::Desc => icon::SORT_DESC,
+    };
+    let text = RichText::new(format!("{glyph} {}", label(*field))).color(p.fg_dim);
+    let mut changed = false;
+    ui.menu_button(text, |ui| {
+        for &f in all {
+            if ui.selectable_label(*field == f, label(f)).clicked() {
+                if *field != f {
+                    *field = f;
+                    *order = default_order(f);
+                    changed = true;
+                }
+                ui.close_menu();
+            }
+        }
+        ui.separator();
+        for (o, name) in [(SortOrder::Asc, "Ascending"), (SortOrder::Desc, "Descending")] {
+            if ui.selectable_label(*order == o, name).clicked() {
+                if *order != o {
+                    *order = o;
+                    changed = true;
+                }
+                ui.close_menu();
+            }
+        }
+    })
+    .response
+    .on_hover_text(tooltip);
+    changed
 }

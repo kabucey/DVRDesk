@@ -249,7 +249,7 @@ Lists and panes (every list/detail screen)
 | `Esc` / `h` / `←` / `Backspace` | Back: focus returns to the list (Compact: show it) |
 | `p` | Play the item under the cursor |
 | `w` | Toggle watched (where the screen supports it) |
-| `x` / `Delete` | Delete (opens the existing confirmation) |
+| `d` / `x` / `Delete` | Delete (opens the existing confirmation) |
 
 - One pane is *active*. Its cursor row gets the accent bar; the other
   pane's selected row keeps the selection fill with a `fg_muted` bar.

@@ -785,6 +785,26 @@ pub fn confirm_delete(
     labels: &[String],
     confirm_label: &str,
 ) -> Option<bool> {
+    confirm_delete_with(
+        ctx,
+        id,
+        heading,
+        "They'll move to the DVR's trash, where you can still restore them.",
+        labels,
+        confirm_label,
+    )
+}
+
+/// [`confirm_delete`] with its own explanation line, for deletes that
+/// don't go to the DVR's trash (or aren't known to).
+pub fn confirm_delete_with(
+    ctx: &egui::Context,
+    id: &str,
+    heading: &str,
+    body: &str,
+    labels: &[String],
+    confirm_label: &str,
+) -> Option<bool> {
     nav::set_modal_open(ctx, true);
     let mut result = None;
     egui::Window::new(heading)
@@ -794,7 +814,7 @@ pub fn confirm_delete(
         .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
         .show(ctx, |ui| {
             ui.set_max_width(420.0);
-            ui.label("They'll move to the DVR's trash, where you can still restore them.");
+            ui.label(body);
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
                 for l in labels {

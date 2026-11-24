@@ -123,7 +123,9 @@ pub fn show(
         } else if is_move {
             let mut cur = selected_idx;
             if nav::apply_move(&mut cur, collections.len(), key, page) {
-                moved = true;
+                if let Some(c) = cur {
+                    nav::request_scroll(ui.ctx(), ("collection", &collections[c].id));
+                }
                 state.show_cursor = None;
                 action.new_screen = cur.map(|i| Screen::Collections {
                     collection_id: Some(collections[i].id.clone()),
@@ -171,7 +173,7 @@ pub fn show(
                         let count = c.content_count.to_string();
                         let r =
                             kit::select_row_active(ui, is_selected, active, &c.name, Some(&count));
-                        nav::scroll_if_moved(&r, moved && is_selected && active);
+                        nav::scroll_if_requested(&r, ("collection", &c.id));
                         if r.clicked() {
                             list_nav = Some(Screen::Collections {
                                 collection_id: Some(c.id.clone()),

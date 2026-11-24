@@ -274,26 +274,8 @@ pub fn show(
     let mut action = NavAction::default();
     let ctx = ui.ctx().clone();
 
-    kit::page_header(ui, "TV shows", |ui| {
-        if media_card::order_toggle(ui, &mut state.show_sort_order) {
-            state.visible_shows = INITIAL_VISIBLE_SHOWS;
-        }
-        egui::ComboBox::from_id_salt("show_sort_field")
-            .selected_text(state.show_sort.label())
-            .show_ui(ui, |ui| {
-                for field in ShowSortField::ALL {
-                    if ui
-                        .selectable_label(state.show_sort == field, field.label())
-                        .clicked()
-                        && state.show_sort != field
-                    {
-                        state.show_sort = field;
-                        state.show_sort_order = field.default_order();
-                        state.visible_shows = INITIAL_VISIBLE_SHOWS;
-                    }
-                }
-            });
-    });
+    // Each pane carries its own sort, next to the list it sorts.
+    kit::page_header(ui, "TV shows", |_| {});
 
     let shows = match &state.shows {
         Loaded::Idle | Loaded::Loading => {
@@ -515,6 +497,25 @@ pub fn show(
         has_detail,
         current_show.as_ref().map(|s| s.name.as_str()),
         |ui, active| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(28.0);
+                ui.add_space(12.0);
+                ui.label(RichText::new("Shows").font(theme::bold(14.0)).color(palette().fg));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
+                    if kit::sort_menu(
+                        ui,
+                        "Sort shows",
+                        &mut state.show_sort,
+                        &mut state.show_sort_order,
+                        &ShowSortField::ALL,
+                        ShowSortField::label,
+                        ShowSortField::default_order,
+                    ) {
+                        state.visible_shows = INITIAL_VISIBLE_SHOWS;
+                    }
+                });
+            });
             page_rows.set(((ui.available_height() / 36.0).floor() as usize).saturating_sub(1).max(1));
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
@@ -680,21 +681,15 @@ fn show_episodes(
     // wrapped row of their own in Compact, where the back row has the name).
     let show_name = ec.show.map(|s| s.name.as_str()).unwrap_or("Episodes");
     let mut controls = |ui: &mut egui::Ui| {
-        media_card::order_toggle(ui, &mut eps.sort_order);
-        egui::ComboBox::from_id_salt("episode_sort_field")
-            .selected_text(eps.sort.label())
-            .show_ui(ui, |ui| {
-                for field in EpisodeSortField::ALL {
-                    if ui
-                        .selectable_label(eps.sort == field, field.label())
-                        .clicked()
-                        && eps.sort != field
-                    {
-                        eps.sort = field;
-                        eps.sort_order = field.default_order();
-                    }
-                }
-            });
+        kit::sort_menu(
+            ui,
+            "Sort episodes",
+            &mut eps.sort,
+            &mut eps.sort_order,
+            &EpisodeSortField::ALL,
+            EpisodeSortField::label,
+            EpisodeSortField::default_order,
+        );
         ui.add_space(8.0);
         if ui.selectable_label(unwatched_only, "Unwatched").clicked() {
             action.borrow_mut().new_screen = Some(show_screen(sid, episode_id, Some("unwatched")));

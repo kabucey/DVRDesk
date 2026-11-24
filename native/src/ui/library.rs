@@ -99,6 +99,8 @@ pub struct LibraryState {
     pub video_sort_order: SortOrder,
     /// Which pane (groups or videos) owns the keyboard cursor.
     pub pane: PaneState,
+    /// `(id, title)` of a video awaiting delete confirmation.
+    pub confirm_delete: Option<(String, String)>,
 }
 
 impl Default for LibraryState {
@@ -113,6 +115,7 @@ impl Default for LibraryState {
             video_sort: VideoSortField::Title,
             video_sort_order: VideoSortField::Title.default_order(),
             pane: PaneState::default(),
+            confirm_delete: None,
         }
     }
 }
@@ -121,6 +124,8 @@ impl Default for LibraryState {
 pub struct LibraryAction {
     pub new_screen: Option<Screen>,
     pub play: Option<Video>,
+    /// Video id the user confirmed deleting.
+    pub trash: Option<String>,
 }
 
 pub fn show(
@@ -133,28 +138,9 @@ pub fn show(
     let mut action = LibraryAction::default();
     let p = palette();
 
-    // One page header: the group sort lives here; the video sort sits in a
-    // slim sub-header over the video list.
-    kit::page_header(ui, "Videos", |ui| {
-        if media_card::order_toggle(ui, &mut state.group_sort_order) {
-            state.visible_groups = INITIAL_VISIBLE_GROUPS;
-        }
-        egui::ComboBox::from_id_salt("group_sort_field")
-            .selected_text(state.group_sort.label())
-            .show_ui(ui, |ui| {
-                for field in GroupSortField::ALL {
-                    if ui
-                        .selectable_label(state.group_sort == field, field.label())
-                        .clicked()
-                        && state.group_sort != field
-                    {
-                        state.group_sort = field;
-                        state.group_sort_order = field.default_order();
-                        state.visible_groups = INITIAL_VISIBLE_GROUPS;
-                    }
-                }
-            });
-    });
+    // Each pane carries its own sort, next to the list it sorts, so the
+    // two never sit side by side looking alike.
+    kit::page_header(ui, "Videos", |_| {});
 
     let groups = match &state.groups {
         Loaded::Idle | Loaded::Loading => {
@@ -207,7 +193,27 @@ pub fn show(
     let selected_group = group_id.and_then(|id| groups.iter().find(|g| g.id == id));
     let video_idx = video_id.and_then(|id| sorted_videos.iter().position(|v| v.id == id));
 
-    let mut moved = false;
+    // Before reading keys: the dialog marks itself modal, so the lists keep
+    // still underneath it. Whether Channels keeps a deleted library video
+    // in its trash isn't known, so the dialog doesn't promise it.
+    if let Some((id, title)) = state.confirm_delete.clone() {
+        match media_card::confirm_delete_with(
+            ui.ctx(),
+            "library_confirm_delete",
+            "Delete this video?",
+            "Channels DVR will delete this video. It may not be restorable.",
+            &[title],
+            "Delete",
+        ) {
+            Some(true) => {
+                action.trash = Some(id);
+                state.confirm_delete = None;
+            }
+            Some(false) => state.confirm_delete = None,
+            None => {}
+        }
+    }
+
     if let Some(key) = nav::list_keys(ui.ctx()) {
         let page = nav::page_rows(ui, 48.0);
         let is_move = matches!(
@@ -227,7 +233,9 @@ pub fn show(
             if is_move {
                 let mut cur = video_idx;
                 if nav::apply_move(&mut cur, sorted_videos.len(), key, page) {
-                    moved = true;
+                    if let Some(c) = cur {
+                        nav::request_scroll(ui.ctx(), ("lib_video", &sorted_videos[c].id));
+                    }
                     action.new_screen = cur.map(video_nav);
                 }
             } else {
@@ -238,13 +246,22 @@ pub fn show(
                             action.play = Some(sorted_videos[i].clone());
                         }
                     }
+                    ListKey::Delete => {
+                        if let Some(i) = video_idx {
+                            let v = sorted_videos[i];
+                            let title = v.video_title.clone().unwrap_or_else(|| v.title.clone());
+                            state.confirm_delete = Some((v.id.clone(), title));
+                        }
+                    }
                     _ => {}
                 }
             }
         } else if is_move {
             let mut cur = group_idx;
             if nav::apply_move(&mut cur, visible_groups.len(), key, page) {
-                moved = true;
+                if let Some(c) = cur {
+                    nav::request_scroll(ui.ctx(), ("lib_group", &visible_groups[c].id));
+                }
                 action.new_screen = cur.map(|i| Screen::Library {
                     group_id: Some(visible_groups[i].id.clone()),
                     video_id: None,
@@ -257,7 +274,7 @@ pub fn show(
                         state.pane.open();
                         if video_idx.is_none() && !sorted_videos.is_empty() {
                             action.new_screen = Some(video_nav(0));
-                            moved = true;
+                            nav::request_scroll(ui.ctx(), ("lib_video", &sorted_videos[0].id));
                         }
                     }
                 }
@@ -274,6 +291,7 @@ pub fn show(
     let mut list_nav: Option<Screen> = None;
     let mut detail_nav: Option<Screen> = None;
     let mut play: Option<Video> = None;
+    let mut delete_req: Option<(String, String)> = None;
     let mut opened = false;
     let mut opened_detail = false;
     let title = selected_group.map(|g| g.name.clone());
@@ -291,6 +309,25 @@ pub fn show(
         selected_group.is_some(),
         title.as_deref(),
         |ui, active| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(28.0);
+                ui.add_space(12.0);
+                ui.label(RichText::new("Groups").font(theme::bold(14.0)).color(p.fg));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add_space(4.0);
+                    if kit::sort_menu(
+                        ui,
+                        "Sort groups",
+                        &mut state.group_sort,
+                        &mut state.group_sort_order,
+                        &GroupSortField::ALL,
+                        GroupSortField::label,
+                        GroupSortField::default_order,
+                    ) {
+                        *visible_groups_count = INITIAL_VISIBLE_GROUPS;
+                    }
+                });
+            });
             if sorted_groups.is_empty() {
                 kit::empty_state(
                     ui,
@@ -304,12 +341,12 @@ pub fn show(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    for (i, g) in visible_groups.iter().enumerate() {
+                    for g in visible_groups.iter() {
                         let is_selected = group_id == Some(g.id.as_str());
                         let count = g.video_count.to_string();
                         let r =
                             kit::select_row_active(ui, is_selected, active, &g.name, Some(&count));
-                        nav::scroll_if_moved(&r, moved && active && group_idx == Some(i));
+                        nav::scroll_if_requested(&r, ("lib_group", &g.id));
                         if r.clicked() {
                             list_nav = Some(Screen::Library {
                                 group_id: Some(g.id.clone()),
@@ -369,20 +406,15 @@ pub fn show(
                             );
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            media_card::order_toggle(ui, video_sort_order);
-                            egui::ComboBox::from_id_salt("video_sort_field")
-                                .selected_text(video_sort.label())
-                                .show_ui(ui, |ui| {
-                                    for field in VideoSortField::ALL {
-                                        if ui
-                                            .selectable_label(*video_sort == field, field.label())
-                                            .clicked()
-                                        {
-                                            *video_sort = field;
-                                            *video_sort_order = field.default_order();
-                                        }
-                                    }
-                                });
+                            kit::sort_menu(
+                                ui,
+                                "Sort videos",
+                                video_sort,
+                                video_sort_order,
+                                &VideoSortField::ALL,
+                                VideoSortField::label,
+                                VideoSortField::default_order,
+                            );
                         });
                     });
 
@@ -400,6 +432,12 @@ pub fn show(
                                         ui.with_layout(
                                             egui::Layout::right_to_left(egui::Align::Center),
                                             |ui| {
+                                                if kit::icon_button(ui, icon::TRASH, "Delete")
+                                                    .clicked()
+                                                {
+                                                    delete_req =
+                                                        Some((v.id.clone(), vtitle.to_string()));
+                                                }
                                                 if kit::icon_button(ui, icon::PLAY, "Play")
                                                     .clicked()
                                                 {
@@ -427,14 +465,18 @@ pub fn show(
                                         egui::vec2(192.0, 108.0),
                                     );
                                     ui.vertical(|ui| {
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(vtitle)
-                                                    .font(theme::bold(20.0))
-                                                    .color(p.fg),
-                                            )
-                                            .wrap(),
+                                        // Two lines at most, so a long title never
+                                        // squeezes the video list above it.
+                                        let mut job = egui::text::LayoutJob::simple(
+                                            vtitle.to_string(),
+                                            theme::bold(16.0),
+                                            p.fg,
+                                            ui.available_width(),
                                         );
+                                        job.wrap.max_rows = 2;
+                                        job.wrap.break_anywhere = false;
+                                        job.wrap.overflow_character = Some('…');
+                                        ui.add(egui::Label::new(job)).on_hover_text(vtitle);
                                         let recorded = Local
                                             .timestamp_millis_opt(v.created_at)
                                             .single()
@@ -446,11 +488,19 @@ pub fn show(
                                                 .color(p.fg_dim),
                                         );
                                         ui.add_space(4.0);
-                                        if kit::primary_button(ui, Some(icon::PLAY), "Play")
-                                            .clicked()
-                                        {
-                                            play = Some(v.clone());
-                                        }
+                                        ui.horizontal(|ui| {
+                                            if kit::primary_button(ui, Some(icon::PLAY), "Play")
+                                                .clicked()
+                                            {
+                                                play = Some(v.clone());
+                                            }
+                                            if kit::button(ui, Some(icon::TRASH), "Delete")
+                                                .clicked()
+                                            {
+                                                delete_req =
+                                                    Some((v.id.clone(), vtitle.to_string()));
+                                            }
+                                        });
                                     });
                                 });
                             });
@@ -484,7 +534,7 @@ pub fn show(
                                 if is_selected && !active {
                                     super::recent::mute_bar(ui, out.response.rect);
                                 }
-                                nav::scroll_if_moved(&out.response, moved && active && is_selected);
+                                nav::scroll_if_requested(&out.response, ("lib_video", &v.id));
                                 if out.play_clicked {
                                     play = Some((*v).clone());
                                 } else if out.clicked {
@@ -515,6 +565,10 @@ pub fn show(
     if play.is_some() {
         action.play = play;
     }
+    if delete_req.is_some() {
+        state.confirm_delete = delete_req;
+    }
 
     action
 }
+

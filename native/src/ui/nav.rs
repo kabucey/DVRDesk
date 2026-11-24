@@ -28,7 +28,7 @@ pub enum ListKey {
     Play,
     /// `w`
     ToggleWatched,
-    /// `x`, Delete
+    /// `d`, `D`, `x`, Delete
     Delete,
 }
 
@@ -114,7 +114,7 @@ fn text_to_list(text: &str) -> Option<ListKey> {
         "h" => ListKey::Back,
         "p" => ListKey::Play,
         "w" => ListKey::ToggleWatched,
-        "x" => ListKey::Delete,
+        "d" | "D" | "x" => ListKey::Delete,
         _ => return None,
     })
 }
@@ -241,6 +241,42 @@ pub fn page_rows(ui: &Ui, row_height: f32) -> usize {
 /// let r = kit::select_row_active(ui, selected, active, &name, None);
 /// nav::scroll_if_moved(&r, moved && i == cursor);
 /// ```
+/// Asks the row for `item` to scroll into view once it renders. For
+/// screens whose cursor moves by changing the route (the new selection only
+/// shows next frame), scrolling in the frame of the key press would land
+/// on the old row; this waits for the right one. It scrolls on two frames,
+/// so a detail panel that changes height under the list can't leave the
+/// row half hidden.
+pub fn request_scroll(ctx: &egui::Context, item: impl std::hash::Hash) {
+    let target = egui::Id::new(item);
+    ctx.data_mut(|d| d.insert_temp(scroll_request_id(), (target, 2u8)));
+}
+
+/// Pairs with [`request_scroll`]: call for every row with its item key.
+pub fn scroll_if_requested(resp: &Response, item: impl std::hash::Hash) {
+    let ctx = &resp.ctx;
+    let Some((target, left)) = ctx.data(|d| d.get_temp::<(egui::Id, u8)>(scroll_request_id()))
+    else {
+        return;
+    };
+    if target != egui::Id::new(item) {
+        return;
+    }
+    resp.scroll_to_me(None);
+    ctx.data_mut(|d| {
+        if left > 1 {
+            d.insert_temp(scroll_request_id(), (target, left - 1));
+        } else {
+            d.remove::<(egui::Id, u8)>(scroll_request_id());
+        }
+    });
+    ctx.request_repaint();
+}
+
+fn scroll_request_id() -> egui::Id {
+    egui::Id::new("nav_scroll_request")
+}
+
 pub fn scroll_if_moved(resp: &Response, is_cursor_row_and_moved: bool) {
     if is_cursor_row_and_moved {
         resp.scroll_to_me(None);
@@ -413,5 +449,12 @@ mod tests {
         request_search_focus(&ctx);
         assert!(take_search_focus(&ctx));
         assert!(!take_search_focus(&ctx));
+    }
+
+    #[test]
+    fn delete_letters() {
+        for t in ["d", "D", "x"] {
+            assert_eq!(super::text_to_list(t), Some(super::ListKey::Delete), "{t}");
+        }
     }
 }

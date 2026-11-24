@@ -119,6 +119,12 @@ pub struct App {
     mpv_needed: ui::mpv_needed::MpvNeededState,
     /// The `?` keyboard shortcuts overlay.
     show_shortcuts: bool,
+    /// The last input was the keyboard: hover effects and the mouse cursor
+    /// are hidden until the mouse is used again (see `raw_input_hook`).
+    keyboard_mode: bool,
+    /// Last pointer position egui was told about, so a wheel scroll or
+    /// click after keyboard use can put the pointer back where it is.
+    last_pointer: Option<egui::Pos2>,
 
     /// Set when navigating to a recording from a past guide slot whose
     /// series has an active pass — shown as a small dismissible banner
@@ -254,6 +260,8 @@ impl App {
             applied_caption_style: None,
             history_discovery_tried: std::collections::HashSet::new(),
             show_shortcuts: false,
+            keyboard_mode: false,
+            last_pointer: None,
             mpv_needed: ui::mpv_needed::MpvNeededState {
                 // Shown straight away when libmpv couldn't be loaded.
                 open: player_failed,
@@ -335,9 +343,9 @@ impl App {
 
     /// Same as `start_playback` but for library videos — a genuinely
     /// different type (`api::types::Video`, not `Recording`; see its doc
-    /// comment for why), always played with `recording_kind: None` since
-    /// library videos have no playback-time/watched mutation endpoints at
-    /// all (matches the old app's `playItem(..., null)` for these).
+    /// comment for why), played with `recording_kind: None` (neither an
+    /// episode nor a movie). Videos are still DVR files, so their position
+    /// resumes and syncs back to the server like a recording's.
     fn start_playback_video(&mut self, video: &api::types::Video) {
         let Some(server_url) = self.active_server_url() else {
             return;
@@ -500,9 +508,10 @@ impl App {
         let Some(now_playing) = &self.now_playing else {
             return;
         };
-        // Live has no recording_kind and no playback_time/watched mutation
-        // support — matches the old app's canSyncPlayback() guard exactly.
-        if now_playing.recording_kind.is_none() {
+        // Live TV has no position to keep. Recordings and library videos
+        // are both DVR files (`/dvr/files/{id}`), so both resume and sync
+        // their position and watched state the same way.
+        if now_playing.live {
             return;
         }
         let Ok(player) = &self.player else {
@@ -718,7 +727,7 @@ impl App {
         // for one that failed to load.
         let on_current_file = self.player_on_current_file();
         if let (Some(now_playing), Ok(player)) = (&self.now_playing, &self.player) {
-            if now_playing.recording_kind.is_some() && on_current_file {
+            if !now_playing.live && on_current_file {
                 if let Some(server_url) = self.active_server_url() {
                     let pos = player.position_secs().unwrap_or(0.0);
                     let id = now_playing.id.clone();
@@ -814,6 +823,7 @@ impl App {
                             patch_playback(&mut self.recent.items, &id, position, watched);
                             patch_playback(&mut self.tv_shows.episodes, &id, position, watched);
                             patch_playback(&mut self.movies.items, &id, position, watched);
+                            patch_video_playback(&mut self.library.videos, &id, position, watched);
                         }
                         Err(e) => eprintln!("playback persistence: {e}"),
                     }
@@ -909,10 +919,14 @@ impl App {
                 Msg::Trashed { id, result } => {
                     if let Err(e) = result {
                         crate::logline!("trash {id}: {e}");
-                        self.error_notice = Some(format!(
-                            "Couldn't trash {}: {e}",
-                            recording_title(&self.tv_shows.episodes, &id)
-                        ));
+                        let what = match &self.library.videos {
+                            ui::Loaded::Ready(videos) => videos.iter().find(|v| v.id == id).map(|v| {
+                                format!("\"{}\"", v.video_title.as_deref().unwrap_or(&v.title))
+                            }),
+                            _ => None,
+                        }
+                        .unwrap_or_else(|| recording_title(&self.tv_shows.episodes, &id));
+                        self.error_notice = Some(format!("Couldn't delete {what}: {e}"));
                     } else {
                         // Grab the trashed episode's show/watched status
                         // before removing it — needed to patch the TV Shows
@@ -926,6 +940,7 @@ impl App {
                         remove_recording(&mut self.tv_shows.episodes, &id);
                         remove_recording(&mut self.recent.items, &id);
                         remove_recording(&mut self.movies.items, &id);
+                        self.remove_library_video(&id);
 
                         if let Some((Some(show_id), was_watched)) = trashed_show {
                             let show_removed = patch_show_episode_removed(
@@ -1878,6 +1893,30 @@ impl App {
         });
     }
 
+    /// Drops a deleted video from the Videos screen's cached list, lowers
+    /// its group's count, and clears it as the selection.
+    fn remove_library_video(&mut self, id: &str) {
+        let ui::Loaded::Ready(videos) = &mut self.library.videos else {
+            return;
+        };
+        let Some(pos) = videos.iter().position(|v| v.id == id) else {
+            return;
+        };
+        let video = videos.remove(pos);
+        if let (Some(group_id), ui::Loaded::Ready(groups)) =
+            (&video.video_group_id, &mut self.library.groups)
+        {
+            if let Some(group) = groups.iter_mut().find(|g| &g.id == group_id) {
+                group.video_count = group.video_count.saturating_sub(1);
+            }
+        }
+        if let Screen::Library { video_id, .. } = &mut self.screen {
+            if video_id.as_deref() == Some(id) {
+                *video_id = None;
+            }
+        }
+    }
+
     fn trash(&mut self, ctx: &egui::Context, id: &str) {
         let Some(server_url) = self.active_server_url() else {
             return;
@@ -2137,7 +2176,7 @@ impl App {
             ("Back: focus the list".into(), s(&["Esc", "h", "←", "Backspace"])),
             ("Play the item under the cursor".into(), s(&["p"])),
             ("Toggle watched".into(), s(&["w"])),
-            ("Delete".into(), s(&["x", "Delete"])),
+            ("Delete".into(), s(&["d", "x", "Delete"])),
         ];
         let guide: Rows = vec![
             ("Previous or next channel".into(), s(&["j", "k", "↑", "↓"])),
@@ -2318,8 +2357,48 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Keyboard navigation hides the mouse's hover: a key press tells egui
+    /// the pointer has left, so no row under a resting mouse keeps its hover
+    /// fill (and the cursor hides). Moving the mouse brings it all back; a
+    /// click or wheel scroll without movement first puts the pointer back
+    /// where it was, so it lands on what's under it.
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let mut moved_to = None;
+        let mut pointer_used = false;
+        let mut key_pressed = false;
+        for event in &raw.events {
+            match event {
+                egui::Event::PointerMoved(pos) => moved_to = Some(*pos),
+                egui::Event::PointerButton { .. } | egui::Event::MouseWheel { .. } => {
+                    pointer_used = true
+                }
+                egui::Event::Key { pressed: true, .. } => key_pressed = true,
+                _ => {}
+            }
+        }
+        if let Some(pos) = moved_to {
+            self.last_pointer = Some(pos);
+            self.keyboard_mode = false;
+        } else if pointer_used {
+            if self.keyboard_mode {
+                if let Some(pos) = self.last_pointer {
+                    raw.events.insert(0, egui::Event::PointerMoved(pos));
+                }
+            }
+            self.keyboard_mode = false;
+        } else if key_pressed {
+            if !self.keyboard_mode {
+                raw.events.push(egui::Event::PointerGone);
+            }
+            self.keyboard_mode = true;
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages(ctx);
+        if self.keyboard_mode {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
+        }
 
         // Keyboard gating for the shell and every screen (see `ui::nav`).
         // A stale one-shot search-focus request must not outlive its frame.
@@ -2702,6 +2781,7 @@ impl eframe::App for App {
                                 self.screen = new_screen;
                             }
                             play_video = action.play;
+                            trash_action = action.trash;
                         } else {
                             ui.label("Configure a server in Settings first.");
                         }
@@ -3087,6 +3167,23 @@ fn patch_playback(
             rec.playback_time = position;
             if watched {
                 rec.watched = true;
+            }
+        }
+    }
+}
+
+/// `patch_playback` for the Videos screen's cached list.
+fn patch_video_playback(
+    items: &mut ui::Loaded<Vec<api::types::Video>>,
+    id: &str,
+    position: f64,
+    watched: bool,
+) {
+    if let ui::Loaded::Ready(list) = items {
+        if let Some(video) = list.iter_mut().find(|v| v.id == id) {
+            video.playback_time = position;
+            if watched {
+                video.watched = true;
             }
         }
     }

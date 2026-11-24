@@ -9,7 +9,11 @@
 //! skipped. The whole record stays available under "Raw JSON".
 
 use chrono::{Local, TimeZone};
+use egui::RichText;
 use serde_json::Value;
+
+use super::kit;
+use crate::theme::{self, palette};
 
 /// What the Details / Debug Log dialog shows once loaded.
 pub enum FileInfoBody {
@@ -136,14 +140,15 @@ pub fn show(ui: &mut egui::Ui, record: &Value, raw: &str) {
         .any(|(group, key, _)| record[group][key].is_object());
     if has_stats {
         section(ui, "Signal and buffer quality", true, |ui| {
+            egui::ScrollArea::horizontal().id_salt("details_stats_scroll").show(ui, |ui| {
             egui::Grid::new("details_stats")
-                .striped(true)
+                .striped(false)
                 .spacing([16.0, 4.0])
                 .show(ui, |ui| {
                     for heading in [
                         "", "Initial", "Last", "Min", "Max", "Average", "Good", "Bad",
                     ] {
-                        ui.strong(heading);
+                        table_heading(ui, heading);
                     }
                     ui.end_row();
                     for (group, key, unit) in STATS {
@@ -179,6 +184,7 @@ pub fn show(ui: &mut egui::Ui, record: &Value, raw: &str) {
                         ui.end_row();
                     }
                 });
+            });
         });
     }
 
@@ -188,12 +194,13 @@ pub fn show(ui: &mut egui::Ui, record: &Value, raw: &str) {
             &format!("Commercials ({})", regions.len()),
             false,
             |ui| {
+                egui::ScrollArea::horizontal().id_salt("details_regions_scroll").show(ui, |ui| {
                 egui::Grid::new("details_regions")
-                    .striped(true)
+                    .striped(false)
                     .spacing([16.0, 4.0])
                     .show(ui, |ui| {
                         for heading in ["Start", "End", "Length", "Type", "Detected by"] {
-                            ui.strong(heading);
+                            table_heading(ui, heading);
                         }
                         ui.end_row();
                         for region in regions {
@@ -210,6 +217,7 @@ pub fn show(ui: &mut egui::Ui, record: &Value, raw: &str) {
                             ui.end_row();
                         }
                     });
+                });
             },
         );
     }
@@ -225,19 +233,47 @@ pub fn show(ui: &mut egui::Ui, record: &Value, raw: &str) {
     });
 }
 
+/// Always-open sections get a plain heading; collapsed-by-default ones (raw
+/// JSON, commercials) stay collapsible.
 fn section(ui: &mut egui::Ui, title: &str, open: bool, body: impl FnOnce(&mut egui::Ui)) {
-    egui::CollapsingHeader::new(egui::RichText::new(title).strong())
+    if open {
+        kit::section(ui, title);
+        body(ui);
+        ui.add_space(6.0);
+    } else {
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(
+            RichText::new(title)
+                .font(theme::bold(14.0))
+                .color(palette().fg),
+        )
         .id_salt(("details_section", title.split(' ').next()))
-        .default_open(open)
+        .default_open(false)
         .show(ui, body);
+    }
 }
 
+/// Below this width the key/value rows stack (key above value).
+const STACK_BELOW: f32 = 460.0;
+
+fn stacked_id() -> egui::Id {
+    egui::Id::new("file_details_stacked")
+}
+
+/// Key/value block: a two-column grid when there's room, otherwise plain
+/// stacked rows (see [`row`]).
 fn grid(ui: &mut egui::Ui, id: &str, body: impl FnOnce(&mut egui::Ui)) {
-    egui::Grid::new(id)
-        .num_columns(2)
-        .striped(true)
-        .spacing([16.0, 4.0])
-        .show(ui, body);
+    let narrow = ui.available_width() < STACK_BELOW;
+    ui.ctx().data_mut(|d| d.insert_temp(stacked_id(), narrow));
+    if narrow {
+        ui.vertical(body);
+    } else {
+        egui::Grid::new(id)
+            .num_columns(2)
+            .striped(false)
+            .spacing([16.0, 4.0])
+            .show(ui, body);
+    }
 }
 
 /// A label/value row, skipped entirely when the record has no value.
@@ -245,18 +281,28 @@ fn row(ui: &mut egui::Ui, label: &str, value: Option<String>) {
     let Some(value) = value else {
         return;
     };
-    ui.label(egui::RichText::new(label).weak());
-    ui.add(egui::Label::new(value).selectable(true));
-    ui.end_row();
+    let p = palette();
+    let narrow = ui.ctx().data(|d| d.get_temp::<bool>(stacked_id())).unwrap_or(false);
+    ui.label(RichText::new(label).small().color(p.fg_dim));
+    ui.add(egui::Label::new(RichText::new(value).color(p.fg)).selectable(true).wrap());
+    if narrow {
+        ui.add_space(4.0);
+    } else {
+        ui.end_row();
+    }
 }
 
 fn bad_count(ui: &mut egui::Ui, count: Option<f64>) {
     let label = fmt_stat(count, StatUnit::Count);
     if count.unwrap_or(0.0) > 0.0 {
-        ui.colored_label(ui.visuals().error_fg_color, label);
+        ui.colored_label(palette().danger, label);
     } else {
         ui.label(label);
     }
+}
+
+fn table_heading(ui: &mut egui::Ui, text: &str) {
+    ui.label(RichText::new(text).small().color(palette().fg_dim));
 }
 
 fn status(record: &Value) -> Option<String> {
@@ -374,6 +420,7 @@ mod tests {
     fn render(record: &Value) {
         let raw = serde_json::to_string_pretty(record).unwrap();
         let ctx = egui::Context::default();
+        crate::theme::install(&ctx, egui::ThemePreference::Dark);
         let _ = ctx.run(egui::RawInput::default(), |ctx| {
             egui::CentralPanel::default().show(ctx, |ui| show(ui, record, &raw));
         });

@@ -17,7 +17,12 @@ use std::collections::HashMap;
 
 use chrono::{Local, TimeZone};
 
+use egui::RichText;
+
+use super::kit::{self, icon};
+use super::nav::{self, ListKey};
 use super::Loaded;
+use crate::theme::{self, palette};
 use crate::api::types::{Recording, Show, Video};
 use crate::screen::Screen;
 
@@ -43,6 +48,8 @@ pub struct SearchState {
     pub include_series: bool,
     /// Include "On TV" matches from the guide.
     pub include_guide: bool,
+    /// Keyboard cursor: index into the flat result list.
+    pub cursor: Option<usize>,
 }
 
 /// Where clicking a result goes.
@@ -68,6 +75,7 @@ impl Default for SearchState {
             show_unwatched: true,
             include_series: true,
             include_guide: true,
+            cursor: None,
         }
     }
 }
@@ -111,16 +119,6 @@ impl ResultKind {
             ResultKind::Movie => 2,
             ResultKind::Video => 3,
             ResultKind::Guide => 4,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            ResultKind::Show => "TV Series",
-            ResultKind::Episode => "TV Episode",
-            ResultKind::Movie => "Movie",
-            ResultKind::Video => "Video",
-            ResultKind::Guide => "On TV",
         }
     }
 }
@@ -394,6 +392,108 @@ fn compute_results(state: &SearchState) -> Vec<ResultRow> {
     rows
 }
 
+impl ResultKind {
+    /// Group heading, sentence case.
+    fn heading(self) -> &'static str {
+        match self {
+            ResultKind::Show => "TV shows",
+            ResultKind::Episode => "Episodes",
+            ResultKind::Movie => "Movies",
+            ResultKind::Video => "Videos",
+            ResultKind::Guide => "On TV",
+        }
+    }
+
+    fn glyph(self) -> &'static str {
+        match self {
+            ResultKind::Show | ResultKind::Episode => icon::TV,
+            ResultKind::Movie => icon::MOVIE,
+            ResultKind::Video => icon::VIDEO,
+            ResultKind::Guide => icon::GUIDE,
+        }
+    }
+}
+
+const RESULT_ROW_HEIGHT: f32 = 48.0;
+
+/// One result row: kind glyph tile, title (+ episode title), a Small
+/// `fg_dim` meta line. Returns the response (click to open).
+fn result_row(ui: &mut egui::Ui, r: &ResultRow, cursor: Option<bool>) -> egui::Response {
+    let p = palette();
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(ui.available_width(), RESULT_ROW_HEIGHT),
+        egui::Sense::click(),
+    );
+    if !ui.is_rect_visible(rect) {
+        return resp;
+    }
+    if let Some(active) = cursor {
+        ui.painter().rect_filled(rect, 0.0, p.selection);
+        kit::cursor_row_bar(ui.painter(), rect, active);
+    } else if resp.hovered() || resp.has_focus() {
+        ui.painter().rect_filled(rect, 0.0, p.raised);
+    }
+    let tile = egui::Rect::from_min_size(
+        rect.min + egui::vec2(12.0, 6.0),
+        egui::vec2(48.0, RESULT_ROW_HEIGHT - 12.0),
+    );
+    ui.painter()
+        .rect_filled(tile, theme::small_radius(), p.sunken);
+    ui.painter().text(
+        tile.center(),
+        egui::Align2::CENTER_CENTER,
+        r.kind.glyph(),
+        egui::FontId::proportional(16.0),
+        p.fg_muted,
+    );
+
+    let left = tile.right() + 12.0;
+    let width = (rect.right() - 12.0 - left).max(0.0);
+    let one_line = |text: String, font: egui::FontId, color: egui::Color32| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+        job.wrap = egui::text::TextWrapping {
+            max_width: width,
+            max_rows: 1,
+            break_anywhere: true,
+            overflow_character: Some('…'),
+        };
+        ui.painter().layout_job(job)
+    };
+    let title = match r.episode_title.as_deref().filter(|t| !t.is_empty()) {
+        Some(ep) => format!("{}  {}", r.title, ep),
+        None => r.title.clone(),
+    };
+    let mut meta: Vec<String> = Vec::new();
+    if let Some(ch) = &r.channel {
+        meta.push(ch.clone());
+    }
+    meta.push(fmt_date(r.created_at));
+    if let Some(sum) = r
+        .summary
+        .as_deref()
+        .or(r.full_summary.as_deref())
+        .filter(|s| !s.is_empty())
+    {
+        meta.push(sum.replace('\n', " "));
+    }
+    let g1 = one_line(title, egui::TextStyle::Body.resolve(ui.style()), p.fg);
+    let g2 = one_line(
+        meta.join("   "),
+        egui::TextStyle::Small.resolve(ui.style()),
+        p.fg_dim,
+    );
+    let total = g1.size().y + 2.0 + g2.size().y;
+    let top = rect.center().y - total * 0.5;
+    ui.painter().galley(egui::pos2(left, top), g1.clone(), p.fg);
+    ui.painter()
+        .galley(egui::pos2(left, top + g1.size().y + 2.0), g2, p.fg_dim);
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    match r.updated_at {
+        Some(u) => resp.on_hover_text(format!("Updated {}", fmt_date(u))),
+        None => resp,
+    }
+}
+
 /// Returns `Some(screen)` the frame a result row is clicked — clicking
 /// deep-links into the owning screen rather than playing directly, matching
 /// the old app exactly.
@@ -403,48 +503,91 @@ pub fn show(
     state: &mut SearchState,
     live: &crate::ui::live::LiveState,
 ) -> Option<SearchTarget> {
+    let p = palette();
     let mut navigate: Option<SearchTarget> = None;
 
-    ui.heading("Search");
-    ui.add_space(10.0);
-
-    ui.horizontal(|ui| {
-        ui.label("Keyword:");
-        let resp = ui.text_edit_singleline(&mut state.keyword_draft);
-        let enter_pressed = resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if ui.button("Search").clicked() || enter_pressed {
-            state.submitted_keyword = state.keyword_draft.clone();
-        }
-    });
+    kit::page_header(ui, "Search", |_| {});
     ui.add_space(8.0);
 
+    let field_id = egui::Id::new("search_field");
+    let mut submit = false;
+    let mut down_from_field = false;
     ui.horizontal(|ui| {
-        ui.label("Match:");
+        egui::Frame::none()
+            .fill(p.sunken)
+            .stroke(egui::Stroke::new(1.0_f32, p.border))
+            .rounding(theme::small_radius())
+            .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+            .show(ui, |ui| {
+                // Span the row, leaving room for the Search button.
+                ui.set_width((ui.available_width() - 90.0).max(120.0));
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(icon::SEARCH).size(16.0).color(p.fg_muted));
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut state.keyword_draft)
+                            .id(field_id)
+                            .frame(false)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Search recordings, shows and movies"),
+                    );
+                    if nav::take_search_focus(ui.ctx()) {
+                        resp.request_focus();
+                    }
+                    if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        submit = true;
+                    }
+                    if resp.has_focus()
+                        && ui.input_mut(|i| {
+                            i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown)
+                        })
+                    {
+                        down_from_field = true;
+                    }
+                });
+            });
+        if kit::primary_button(ui, None, "Search").clicked() {
+            submit = true;
+        }
+    });
+    if submit {
+        state.submitted_keyword = state.keyword_draft.clone();
+    }
+    if submit || down_from_field {
+        // Hand the keyboard to the results, cursor on the first one.
+        ui.memory_mut(|m| m.surrender_focus(field_id));
+        state.cursor = Some(0);
+    }
+    ui.add_space(8.0);
+
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Match").small().color(p.fg_dim));
         ui.selectable_value(&mut state.search_type, SearchType::Any, "Any");
         ui.selectable_value(&mut state.search_type, SearchType::Title, "Title");
         ui.selectable_value(&mut state.search_type, SearchType::Summary, "Summary");
         ui.selectable_value(
             &mut state.search_type,
             SearchType::SeriesName,
-            "Series Name",
+            "Series name",
         );
     });
-    ui.add_space(8.0);
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut state.show_unwatched, "Not watched");
         ui.checkbox(&mut state.show_partial, "Partially watched");
         ui.checkbox(&mut state.show_watched, "Watched");
-        ui.checkbox(&mut state.include_series, "Include Series");
-        ui.checkbox(&mut state.include_guide, "Include TV Guide")
+        ui.checkbox(&mut state.include_series, "Include series");
+        ui.checkbox(&mut state.include_guide, "Include TV guide")
             .on_hover_text("Programs airing now or later, from the guide");
     });
-    ui.add_space(10.0);
-    ui.separator();
-    ui.add_space(10.0);
+    ui.add_space(6.0);
 
     if state.submitted_keyword.trim().is_empty() {
-        ui.weak("Enter a keyword and press Search.");
+        kit::empty_state(
+            ui,
+            icon::SEARCH,
+            "Search your DVR",
+            "Type a show, movie or channel name.",
+        );
         return None;
     }
 
@@ -453,7 +596,10 @@ pub fn show(
         || matches!(state.movies, Loaded::Idle | Loaded::Loading)
         || matches!(state.videos, Loaded::Idle | Loaded::Loading);
     if loading {
-        ui.label("Loading search index…");
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(RichText::new("Loading search index…").color(p.fg_dim));
+        });
         return None;
     }
 
@@ -465,182 +611,75 @@ pub fn show(
     if state.include_guide {
         results.extend(guide_results(state, live, state.submitted_keyword.trim()));
     }
+    results.sort_by_key(|r| r.kind.rank());
     if guide_loading {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.weak("Loading the TV guide…");
+            ui.label(RichText::new("Loading the TV guide…").color(p.fg_dim));
         });
     }
 
     if results.is_empty() {
-        ui.weak("No results.");
+        if !guide_loading {
+            kit::empty_state(
+                ui,
+                icon::SEARCH,
+                "Nothing matched",
+                "Try fewer words, or loosen the filters above.",
+            );
+        }
         return None;
     }
 
-    let count_label = if results.len() == 1 {
-        "1 result".to_string()
-    } else {
-        format!("{} results", results.len())
-    };
-    ui.label(egui::RichText::new(count_label).strong());
-    ui.add_space(8.0);
-
-    use egui_extras::{Column, TableBuilder};
-
-    // Summary/Full Summary get a *fixed*, non-resizable width rather than
-    // the other five columns' free resizing — a real per-row dynamic
-    // height (below) needs to know each cell's wrap width in order to
-    // measure how many lines it needs, and that width isn't knowable
-    // until `TableBuilder` has already resolved it for this exact frame
-    // (which happens inside `.body()`, too late to feed back into the row
-    // heights `.body()` itself needs up front) — the same chicken-and-egg
-    // this codebase already hit once with `egui::Image` sizing. Pinning
-    // these two columns' widths removes the unknown, at the cost of the
-    // user no longer being able to drag them wider/narrower.
-    const SUMMARY_COL_WIDTH: f32 = 320.0;
-    const FULL_SUMMARY_COL_WIDTH: f32 = 320.0;
-    const CELL_TOP_PAD: f32 = 6.0;
-    const SUMMARY_BOTTOM_GAP: f32 = 6.0;
-
-    let font_id = egui::TextStyle::Body.resolve(ui.style());
-    let single_line_height =
-        ui.fonts(|f| f.row_height(&font_id)) + CELL_TOP_PAD + SUMMARY_BOTTOM_GAP;
-    let measure = |text: Option<&str>, wrap_width: f32| -> f32 {
-        match text {
-            Some(t) if !t.is_empty() => ui.fonts(|f| {
-                f.layout(
-                    t.to_string(),
-                    font_id.clone(),
-                    egui::Color32::PLACEHOLDER,
-                    wrap_width,
-                )
-                .size()
-                .y
-            }),
-            _ => 0.0,
-        }
-    };
-    // One real measurement pass per row, using the same font/wrap-width
-    // pairing the cells themselves render with below — not a guess.
-    let row_heights: Vec<f32> = results
-        .iter()
-        .map(|r| {
-            let summary_h = measure(r.summary.as_deref(), SUMMARY_COL_WIDTH);
-            let full_h = measure(r.full_summary.as_deref(), FULL_SUMMARY_COL_WIDTH);
-            // On TV rows show the channel on a second line under the type.
-            let min_h = if r.channel.is_some() {
-                single_line_height + ui.fonts(|f| f.row_height(&font_id))
-            } else {
-                single_line_height
-            };
-            (summary_h.max(full_h) + CELL_TOP_PAD + SUMMARY_BOTTOM_GAP).max(min_h)
-        })
-        .collect();
-
-    TableBuilder::new(ui)
-        .striped(true)
-        .resizable(true)
-        // Click-sensing cells are what turn on egui_extras' own hover
-        // highlight for the whole row; a click anywhere on it opens the
-        // result, same as its title button.
-        .sense(egui::Sense::click())
-        .column(Column::initial(90.0).at_least(60.0).clip(true)) // Type
-        .column(Column::initial(150.0).at_least(100.0).clip(true)) // Created Date
-        .column(Column::initial(150.0).at_least(100.0).clip(true)) // Modified Date
-        .column(Column::initial(200.0).at_least(80.0).clip(true)) // Title
-        .column(Column::initial(200.0).at_least(80.0).clip(true)) // Episode Title
-        .column(Column::exact(SUMMARY_COL_WIDTH).resizable(false)) // Summary
-        .column(Column::exact(FULL_SUMMARY_COL_WIDTH).resizable(false)) // Full Summary
-        .header(22.0, |mut header| {
-            for label in [
-                "Type",
-                "Created Date",
-                "Modified Date",
-                "Title",
-                "Episode Title",
-                "Summary",
-                "Full Summary",
-            ] {
-                header.col(|ui| {
-                    ui.label(egui::RichText::new(label).strong());
-                });
-            }
-        })
-        .body(|body| {
-            body.heterogeneous_rows(row_heights.into_iter(), |mut row| {
-                let r = &results[row.index()];
-                // Every cell explicitly opts into `Label::wrap()` — a
-                // clipped `Column` (every one of them, above) makes
-                // `egui_extras` force the cell `Ui`'s *default* wrap mode
-                // to `Truncate` (confirmed by reading `StripLayout::cell`),
-                // so a plain `ui.label(text)` would keep truncating to one
-                // line no matter what; a `Label`'s own explicit wrap mode
-                // overrides that ui-level default.
-                row.col(|ui| {
-                    ui.add(egui::Label::new(r.kind.label()).wrap());
-                    if let Some(channel) = &r.channel {
-                        ui.add(egui::Label::new(egui::RichText::new(channel).weak()).wrap());
-                    }
-                });
-                row.col(|ui| {
-                    ui.add(egui::Label::new(fmt_date(r.created_at)).wrap());
-                });
-                row.col(|ui| {
-                    ui.add(
-                        egui::Label::new(
-                            r.updated_at
-                                .map(fmt_date)
-                                .unwrap_or_else(|| "—".to_string()),
-                        )
-                        .wrap(),
-                    );
-                });
-                row.col(|ui| {
-                    // A real `Button`, not a `Label` with `Sense::click()`
-                    // — this is the row's only actual navigation control,
-                    // and a plain label gave no visual signal it was
-                    // clickable at all. `.wrap()` keeps the same
-                    // wrap-not-truncate behavior every other cell in this
-                    // table already relies on (a clipped `Column` forces
-                    // its `Ui`'s *default* wrap mode to `Truncate`, but a
-                    // widget's own explicit wrap mode overrides that).
-                    let resp = ui
-                        .add(egui::Button::new(&r.title).wrap())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    if resp.clicked() {
+    // Keys. The Enter that submitted the search must not also open a row.
+    let mut moved = false;
+    if !submit {
+        if let Some(key) = nav::list_keys(ui.ctx()) {
+            let page = nav::page_rows(ui, RESULT_ROW_HEIGHT);
+            moved = nav::apply_move(&mut state.cursor, results.len(), key, page);
+            match key {
+                ListKey::Open | ListKey::Play => {
+                    if let Some(r) = state.cursor.and_then(|c| results.get(c)) {
                         navigate = Some(r.navigate_to.clone());
                     }
-                });
-                row.col(|ui| {
-                    ui.add(egui::Label::new(r.episode_title.as_deref().unwrap_or("")).wrap());
-                });
-                row.col(|ui| {
-                    // Shrinks the *clip* rect a few px short of the row's
-                    // true bottom edge — not just visual padding, but the
-                    // actual paint boundary — so a wrapped cell whose text
-                    // happens to fill (or nearly fill) the row's fixed
-                    // height doesn't leave its last line's descenders
-                    // sitting right on the row divider, reading as if it
-                    // overlaps the row below. `set_max_height`/spacing
-                    // alone wouldn't do this: `Label` wraps on *width*
-                    // only, so it paints every line its text produces
-                    // regardless of how much vertical space is "allocated"
-                    // around it — only the clip rect actually cuts it off.
-                    let mut clip = ui.clip_rect();
-                    clip.max.y -= SUMMARY_BOTTOM_GAP;
-                    ui.shrink_clip_rect(clip);
-                    ui.add(egui::Label::new(r.summary.as_deref().unwrap_or("")).wrap());
-                });
-                row.col(|ui| {
-                    let mut clip = ui.clip_rect();
-                    clip.max.y -= SUMMARY_BOTTOM_GAP;
-                    ui.shrink_clip_rect(clip);
-                    ui.add(egui::Label::new(r.full_summary.as_deref().unwrap_or("")).wrap());
-                });
-                if row.response().clicked() {
-                    navigate = Some(r.navigate_to.clone());
                 }
-            });
+                ListKey::Back => ui.memory_mut(|m| m.request_focus(field_id)),
+                _ => {}
+            }
+        }
+    }
+    let field_focused = ui.memory(|m| m.has_focus(field_id));
+    let cursor = state.cursor.map(|c| c.min(results.len() - 1));
+
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let mut i = 0;
+            while i < results.len() {
+                let kind = results[i].kind;
+                let end = results[i..]
+                    .iter()
+                    .position(|r| r.kind != kind)
+                    .map_or(results.len(), |n| i + n);
+                ui.horizontal(|ui| {
+                    kit::section(ui, kind.heading());
+                    ui.label(
+                        RichText::new((end - i).to_string())
+                            .small()
+                            .color(p.fg_dim),
+                    );
+                });
+                for (idx, r) in results.iter().enumerate().take(end).skip(i) {
+                    let is_cur = cursor == Some(idx);
+                    let resp = result_row(ui, r, is_cur.then_some(!field_focused));
+                    nav::scroll_if_moved(&resp, moved && is_cur);
+                    if resp.clicked() {
+                        state.cursor = Some(idx);
+                        navigate = Some(r.navigate_to.clone());
+                    }
+                }
+                i = end;
+            }
         });
 
     navigate

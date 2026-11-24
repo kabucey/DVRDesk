@@ -58,7 +58,7 @@ fn main() -> eframe::Result<()> {
         vsync: !ui::wayland_session(),
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([900.0, 600.0])
+            .with_min_inner_size([360.0, 320.0])
             .with_title("DVRDesk")
             // Wayland compositors ignore the window icon below and look up
             // the dock/taskbar icon from the `.desktop` file whose name

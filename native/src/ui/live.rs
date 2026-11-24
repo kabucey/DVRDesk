@@ -9,7 +9,10 @@
 use std::collections::{HashMap, HashSet};
 
 use super::guide_dialog::{DialogAction, RecordDialogState};
-use super::Loaded;
+use super::layout::{self, WidthClass};
+use super::{kit, nav, Loaded};
+use egui::RichText;
+use crate::theme::{self, mix, palette};
 use crate::api::guide::{GuideProgram, Job, ProgramStatus, Rule};
 use crate::api::types::Channel;
 use crate::channel_genres::{ChannelGenres, Genre};
@@ -56,20 +59,138 @@ pub fn day_label(day: u32) -> String {
     }
 }
 
-const PIXELS_PER_MIN: f32 = 4.0;
 const ROW_HEIGHT: f32 = 56.0;
-const CHANNEL_COL_WIDTH: f32 = 190.0;
-const LOGO_SIZE: f32 = 40.0;
+const LOGO_SIZE: f32 = 36.0;
 const RULER_HEIGHT: f32 = 26.0;
-/// Total visible gap between adjacent grid cells (both directions) — split
-/// evenly as an inset on each side of every block's rect.
-const CELL_SPACING: f32 = 5.0;
-/// Grid cell title/description text — bigger than egui's default
-/// `TextStyle::Small` (9.0) for legibility; an explicit `FontId` rather
-/// than a `TextStyle` so it's independent of whatever the user's theme
-/// happens to map `Small` to.
-const CELL_FONT_SIZE: f32 = 12.5;
-const RULER_FONT_SIZE: f32 = 11.0;
+
+/// Channel column width and timeline scale for a window width class. Compact
+/// keeps only logo + number in the column and a 30-minute cell stays at
+/// least ~110 pt wide, so titles remain readable in a narrow tile.
+fn metrics(class: WidthClass) -> (f32, f32) {
+    match class {
+        WidthClass::Wide => (190.0, 4.0),
+        WidthClass::Medium => (150.0, 4.0),
+        WidthClass::Compact => (96.0, 3.8),
+    }
+}
+
+/// Where the keyboard cursor sits: a channel row and a point in time (the
+/// program on that row airing at `time` is the cursor program).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GuideCursor {
+    pub row: usize,
+    pub time: i64,
+}
+
+/// What the grid should scroll into view for the cursor, once drawn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reveal {
+    None,
+    /// Only vertically (channel moves keep the time position).
+    Row,
+    /// Both axes (program moves, jump to now).
+    Cell,
+}
+
+/// A guide key, already decoded from the frame's events.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuideKey {
+    Row(isize),
+    Program(isize),
+    Page(isize),
+    First,
+    Last,
+    Now,
+    Day(i32),
+    Detail,
+    Watch,
+}
+
+fn text_to_guide(text: &str) -> Option<GuideKey> {
+    Some(match text {
+        "j" => GuideKey::Row(1),
+        "k" => GuideKey::Row(-1),
+        "l" => GuideKey::Program(1),
+        "h" => GuideKey::Program(-1),
+        "g" => GuideKey::First,
+        "G" => GuideKey::Last,
+        "t" => GuideKey::Now,
+        "{" => GuideKey::Day(-1),
+        "}" => GuideKey::Day(1),
+        "p" => GuideKey::Watch,
+        _ => return None,
+    })
+}
+
+fn key_to_guide(key: egui::Key) -> Option<GuideKey> {
+    use egui::Key;
+    Some(match key {
+        Key::ArrowDown => GuideKey::Row(1),
+        Key::ArrowUp => GuideKey::Row(-1),
+        Key::ArrowRight => GuideKey::Program(1),
+        Key::ArrowLeft => GuideKey::Program(-1),
+        Key::PageDown => GuideKey::Page(1),
+        Key::PageUp => GuideKey::Page(-1),
+        Key::Home => GuideKey::First,
+        Key::End => GuideKey::Last,
+        Key::Enter => GuideKey::Detail,
+        _ => return None,
+    })
+}
+
+fn classify_guide(ev: &egui::Event, held: egui::Modifiers) -> Option<GuideKey> {
+    match ev {
+        egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => {
+            key_to_guide(*key)
+        }
+        egui::Event::Text(t) if !held.ctrl && !held.alt && !held.command => text_to_guide(t),
+        _ => None,
+    }
+}
+
+/// The guide key pressed this frame, consumed; `None` when keys are disabled.
+fn guide_key(ctx: &egui::Context) -> Option<GuideKey> {
+    if !nav::keys_enabled(ctx) {
+        return None;
+    }
+    let key = ctx.input_mut(|i| {
+        let held = i.modifiers;
+        let idx = i.events.iter().position(|e| classify_guide(e, held).is_some())?;
+        let ev = i.events.remove(idx);
+        classify_guide(&ev, held)
+    })?;
+    // Arrow keys otherwise leave egui's focus ring on a neighbouring widget.
+    ctx.memory_mut(|m| {
+        if let Some(id) = m.focused() {
+            m.surrender_focus(id);
+        }
+    });
+    Some(key)
+}
+
+/// Index of the program airing at `t` in `progs` (sorted by start); when
+/// none covers `t` (a gap, or `t` outside the data) the nearest one by start.
+fn program_at(progs: &[GuideProgram], t: i64) -> Option<usize> {
+    if progs.is_empty() {
+        return None;
+    }
+    if let Some(i) = progs.iter().position(|p| p.start <= t && t < p.stop) {
+        return Some(i);
+    }
+    progs
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, p)| (p.start - t).abs().min((p.stop - t).abs()))
+        .map(|(i, _)| i)
+}
+
+/// `cur` moved by `delta` programs, clamped to the row.
+fn step_index(cur: usize, len: usize, delta: isize) -> usize {
+    if len == 0 {
+        return 0;
+    }
+    (cur as isize + delta).clamp(0, len as isize - 1) as usize
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LiveSort {
@@ -180,11 +301,6 @@ pub struct GuideJump {
     pub title: String,
 }
 
-/// Highlight color for the currently-selected search match — distinct from
-/// the blue "current program" tint, the gray hover blend, and the red
-/// recording indicators, so a jumped-to cell is unambiguous at a glance.
-const SEARCH_HIGHLIGHT: egui::Color32 = egui::Color32::from_rgb(255, 200, 40);
-
 pub struct LiveState {
     pub channels: Loaded<Vec<Channel>>,
     pub guide: Loaded<Vec<GuideProgram>>,
@@ -260,6 +376,10 @@ pub struct LiveState {
     /// Which day the guide shows: 0 is today, up to `GUIDE_DAYS - 1`.
     /// Changing it clears `guide` so the app fetches that day.
     pub day: u32,
+    /// Keyboard cursor; `None` until the first guide key.
+    pub cursor: Option<GuideCursor>,
+    /// Scroll-into-view request for the cursor cell, cleared once honoured.
+    pub reveal: Reveal,
 }
 
 impl Default for LiveState {
@@ -288,22 +408,10 @@ impl Default for LiveState {
             timeline_anchor: None,
             jump_to: None,
             day: 0,
+            cursor: None,
+            reveal: Reveal::None,
         }
     }
-}
-
-/// Linear-blend two colors — used to ease a grid cell's fill toward a
-/// highlight color on hover. `egui::Color32` has no public lerp of its own
-/// (unlike premultiplied-alpha color libraries built for exactly this).
-fn mix(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
-    let t = t.clamp(0.0, 1.0);
-    let lerp = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    egui::Color32::from_rgba_premultiplied(
-        lerp(a.r(), b.r()),
-        lerp(a.g(), b.g()),
-        lerp(a.b(), b.b()),
-        lerp(a.a(), b.a()),
-    )
 }
 
 pub struct PlayChoiceState {
@@ -492,6 +600,100 @@ fn format_hour_tick(unix: i64) -> String {
         .unwrap_or_default()
 }
 
+/// Filter chip: unselected is `raised` with dim text, selected is the
+/// selection fill with accent text.
+fn chip(ui: &mut egui::Ui, label: &str, selected: bool) -> egui::Response {
+    let p = palette();
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let color = if selected { p.accent } else { p.fg_dim };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), font, color);
+    let size = galley.size() + egui::vec2(16.0, 8.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+    });
+    if ui.is_rect_visible(rect) {
+        let fill = if selected {
+            p.selection
+        } else if resp.hovered() {
+            theme::mix(p.raised, p.fg, 0.08)
+        } else {
+            p.raised
+        };
+        ui.painter().rect_filled(rect, theme::small_radius(), fill);
+        ui.painter()
+            .galley(rect.center() - galley.size() * 0.5, galley, color);
+    }
+    resp
+}
+
+#[derive(Default)]
+struct SearchOut {
+    submitted: bool,
+    next: bool,
+    prev: bool,
+    focus: bool,
+    lost_focus: bool,
+}
+
+/// The guide search controls, added right-to-left (so call inside a
+/// right-to-left layout): go button, field, then match counter and steppers.
+/// `width` is the field's width, or `None` to fill what is left.
+fn search_controls(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    match_pos: (usize, usize),
+    no_match: bool,
+    width: Option<f32>,
+    request_focus: bool,
+    out: &mut SearchOut,
+) {
+    let p = palette();
+    let has_matches = match_pos.1 > 0;
+    // Order matters: widgets are added from the right edge inwards.
+    let go_clicked = kit::icon_button(ui, kit::icon::SEARCH, "Search").clicked();
+    ui.add_enabled_ui(has_matches, |ui| {
+        if kit::icon_button(ui, kit::icon::CHEVRON_RIGHT, "Next match").clicked() {
+            out.next = true;
+        }
+        if kit::icon_button(ui, kit::icon::CHEVRON_LEFT, "Previous match").clicked() {
+            out.prev = true;
+        }
+    });
+    if has_matches {
+        ui.label(
+            RichText::new(format!(
+                "{} of {}",
+                match_pos.0 + 1,
+                match_pos.1
+            ))
+            .small()
+            .color(p.fg_dim),
+        );
+    }
+    if no_match {
+        ui.label(RichText::new("No matches").small().color(p.danger));
+    }
+    let w = width.unwrap_or_else(|| (ui.available_width() - 8.0).max(80.0));
+    let resp = ui.add(
+        egui::TextEdit::singleline(text)
+            .hint_text("Search channel or program…")
+            .desired_width(w),
+    );
+    if request_focus || out.focus {
+        resp.request_focus();
+    }
+    if resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        resp.surrender_focus();
+    }
+    if resp.lost_focus() {
+        out.lost_focus = true;
+    }
+    if go_clicked || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+        out.submitted = true;
+    }
+}
+
 pub enum LiveAction {
     None,
     Play(Channel),
@@ -533,11 +735,16 @@ pub fn show(
 
     let channels = match &state.channels {
         Loaded::Idle | Loaded::Loading => {
-            ui.label("Loading channels…");
+            kit::page_header(ui, "Live", |_| {});
+            kit::empty_state(ui, kit::icon::LIVE, "Loading channels…", "");
             return LiveAction::None;
         }
         Loaded::Err(e) => {
-            ui.colored_label(egui::Color32::RED, e);
+            kit::page_header(ui, "Live", |_| {});
+            let message = format!("Couldn't load channels: {e}");
+            if kit::error_state(ui, &message, true) {
+                state.channels = Loaded::Idle;
+            }
             return LiveAction::None;
         }
         Loaded::Ready(c) => c,
@@ -578,33 +785,143 @@ pub fn show(
         }
     };
 
-    let mut search_submitted = false;
-    let mut search_next = false;
-    let mut search_prev = false;
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt("live_category_filter")
-            .selected_text(state.category_filter.label())
-            .show_ui(ui, |ui| {
-                for cat in LiveCategory::ALL {
-                    if ui
-                        .selectable_label(state.category_filter == cat, cat.label())
-                        .clicked()
-                    {
-                        state.category_filter = cat;
-                    }
-                }
-            });
+    let p = palette();
+    let ctx = ui.ctx().clone();
+    let class = layout::width_class(&ctx);
+    let compact = class == WidthClass::Compact;
+    let (col_w, ppm) = metrics(class);
+    // The popups are modal: while one is open the grid's keys stay off. Set
+    // before reading keys (the shell resets the flag each frame).
+    if state.dialog.is_some() || state.play_choice.is_some() {
+        nav::set_modal_open(&ctx, true);
+    }
+    let key = guide_key(&ctx);
+    let day_key = match key {
+        Some(GuideKey::Day(d)) => d,
+        _ => 0,
+    };
+    let focus_search = nav::take_search_focus(&ctx);
+    let search_open_id = egui::Id::new("live_search_open");
+    let mut search_open: bool = ctx.data(|d| d.get_temp(search_open_id)).unwrap_or(false);
+    if focus_search {
+        search_open = true;
+    }
+    let mut out = SearchOut::default();
+    let match_pos = (state.search_match_idx, state.search_matches.len());
+    let mut refresh = false;
+    kit::page_header(ui, "Live", |ui| {
+        // Right-to-left: the first control added sits at the far right.
+        if kit::icon_button(ui, kit::icon::REFRESH, "Refresh guide").clicked() {
+            refresh = true;
+        }
+        let mut day = state.day;
+        if day_key != 0 {
+            day = (day as i32 + day_key).clamp(0, GUIDE_DAYS as i32 - 1) as u32;
+        }
+        let now_clicked = if compact {
+            kit::icon_button(ui, kit::icon::GUIDE, "Jump to now").clicked()
+        } else {
+            kit::button(ui, Some(kit::icon::GUIDE), "Now").clicked()
+        };
+        if now_clicked || matches!(key, Some(GuideKey::Now)) {
+            day = 0;
+            state.scrolled_to_now = false;
+            if now_clicked {
+                state.pending_scroll_y = Some(0.0);
+            }
+        }
+        ui.add_enabled_ui(day + 1 < GUIDE_DAYS, |ui| {
+            if kit::icon_button(ui, kit::icon::CHEVRON_RIGHT, "Next day").clicked() {
+                day += 1;
+            }
+        });
+        let mut combo = egui::ComboBox::from_id_salt("live_guide_day")
+            .selected_text(format!("{}  {}", kit::icon::CALENDAR, day_label(day)));
+        if compact {
+            combo = combo.width(96.0);
+        }
+        combo.show_ui(ui, |ui| {
+            for d in 0..GUIDE_DAYS {
+                ui.selectable_value(&mut day, d, day_label(d));
+            }
+        });
+        ui.add_enabled_ui(day > 0, |ui| {
+            if kit::icon_button(ui, kit::icon::CHEVRON_LEFT, "Previous day").clicked() {
+                day -= 1;
+            }
+        });
+        if day != state.day {
+            state.day = day;
+            // Refetched for the new day by the app; the timeline then opens
+            // at that day's start (or "now", for today).
+            state.guide = Loaded::Idle;
+            state.scrolled_to_now = false;
+            state.timeline_anchor = None;
+            state.search_matches.clear();
+            state.search_no_match = false;
+            if let Some(c) = state.cursor.as_mut() {
+                c.time = day_start(day).unwrap_or_else(|| chrono::Utc::now().timestamp());
+            }
+            state.reveal = Reveal::None;
+        }
 
+        if matches!(state.guide, Loaded::Loading) {
+            if !compact {
+                ui.label(RichText::new("Loading guide…").color(p.fg_dim));
+            }
+            ui.spinner();
+        }
+
+        if compact {
+            // Collapsed to an icon; the field gets its own row below.
+            if kit::icon_button(ui, kit::icon::SEARCH, "Search the guide (/)").clicked() {
+                search_open = !search_open;
+                if search_open {
+                    out.focus = true;
+                }
+            }
+        } else {
+            ui.add_space(12.0);
+            let width = if class == WidthClass::Wide { 200.0 } else { 150.0 };
+            search_controls(ui, &mut state.search, match_pos, state.search_no_match, Some(width), focus_search, &mut out);
+        }
+    });
+    if compact && (search_open || !state.search.is_empty() || state.search_no_match) {
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                search_controls(ui, &mut state.search, match_pos, state.search_no_match, None, focus_search || out.focus, &mut out);
+            });
+        });
+        ui.add_space(4.0);
+        // A closed, empty field goes back to the icon.
+        if search_open && out.lost_focus && state.search.is_empty() && !focus_search {
+            search_open = false;
+        }
+    }
+    ctx.data_mut(|d| d.insert_temp(search_open_id, search_open));
+    let search_submitted = out.submitted;
+    let search_next = out.next;
+    let search_prev = out.prev;
+
+    // Filter chips, then source and sort. Compact: one scrolling strip.
+    ui.add_space(6.0);
+    let mut draw_filters = |ui: &mut egui::Ui| {
+        for cat in LiveCategory::ALL {
+            if chip(ui, cat.label(), state.category_filter == cat).clicked() {
+                state.category_filter = cat;
+            }
+        }
+        ui.add_space(8.0);
         let source_label = state
             .source_filter
             .as_ref()
             .map(|(name, id)| source_label_for(name, id.as_deref()))
-            .unwrap_or_else(|| "All Sources".to_string());
+            .unwrap_or_else(|| "All sources".to_string());
         egui::ComboBox::from_id_salt("live_source_filter")
             .selected_text(source_label)
             .show_ui(ui, |ui| {
                 if ui
-                    .selectable_label(state.source_filter.is_none(), "All Sources")
+                    .selectable_label(state.source_filter.is_none(), "All sources")
                     .clicked()
                 {
                     state.source_filter = None;
@@ -623,13 +940,10 @@ pub fn show(
                     }
                 }
             });
-
-        ui.separator();
-        ui.label("Sort:");
         egui::ComboBox::from_id_salt("live_sort")
             .selected_text(match state.sort {
-                LiveSort::Number => "Number",
-                LiveSort::Alphabetical => "A-Z",
+                LiveSort::Number => "Sort by number",
+                LiveSort::Alphabetical => "Sort A to Z",
             })
             .show_ui(ui, |ui| {
                 if ui
@@ -639,94 +953,43 @@ pub fn show(
                     state.sort = LiveSort::Number;
                 }
                 if ui
-                    .selectable_label(state.sort == LiveSort::Alphabetical, "A-Z")
+                    .selectable_label(state.sort == LiveSort::Alphabetical, "A to Z")
                     .clicked()
                 {
                     state.sort = LiveSort::Alphabetical;
                 }
             });
-
-        ui.separator();
-        let mut day = state.day;
-        egui::ComboBox::from_id_salt("live_guide_day")
-            .selected_text(day_label(day))
-            .show_ui(ui, |ui| {
-                for d in 0..GUIDE_DAYS {
-                    ui.selectable_value(&mut day, d, day_label(d));
-                }
+    };
+    if compact {
+        egui::ScrollArea::horizontal()
+            .id_salt("live_filters")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| draw_filters(ui));
             });
-        if ui.button("◎ Now").clicked() {
-            day = 0;
-            state.scrolled_to_now = false;
-            state.pending_scroll_y = Some(0.0);
-        }
-        if day != state.day {
-            state.day = day;
-            // Refetched for the new day by the app; the timeline then opens
-            // at that day's start (or "now", for today).
-            state.guide = Loaded::Idle;
-            state.scrolled_to_now = false;
-            state.timeline_anchor = None;
-            state.search_matches.clear();
-            state.search_no_match = false;
-        }
+    } else {
+        ui.horizontal_wrapped(|ui| draw_filters(ui));
+    }
+    ui.add_space(6.0);
 
-        ui.separator();
-        let search_resp = ui.add(
-            egui::TextEdit::singleline(&mut state.search)
-                .hint_text("Search channel or program…")
-                .desired_width(180.0),
-        );
-        let go_clicked = ui.button("🔎").clicked();
-        if go_clicked || (search_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-        {
-            search_submitted = true;
-        }
-        let has_matches = !state.search_matches.is_empty();
-        if ui
-            .add_enabled(has_matches, egui::Button::new("◀"))
-            .clicked()
-        {
-            search_prev = true;
-        }
-        if ui
-            .add_enabled(has_matches, egui::Button::new("▶"))
-            .clicked()
-        {
-            search_next = true;
-        }
-        if has_matches {
-            ui.label(format!(
-                "{}/{}",
-                state.search_match_idx + 1,
-                state.search_matches.len()
-            ));
-        }
-        if state.search_no_match {
-            ui.colored_label(egui::Color32::RED, "No match");
-        }
-
-        ui.separator();
-        if ui.button("⟲ Refresh Guide").clicked() {
-            state.guide = Loaded::Idle;
-            state.jobs = Loaded::Idle;
-            state.rules = Loaded::Idle;
-            state.recorded = Loaded::Idle;
-            state.history = Loaded::Idle;
-            state.scrolled_to_now = false;
-        }
-        match &state.guide {
-            Loaded::Loading => {
-                ui.spinner();
-                ui.label("Loading guide…");
-            }
-            Loaded::Err(e) => {
-                ui.colored_label(egui::Color32::RED, format!("Guide: {e}"));
-            }
-            _ => {}
-        }
-    });
-    ui.separator();
+    if let Loaded::Err(e) = &state.guide {
+        let msg = format!("Couldn't load the guide: {e}. Check the connection, then try again.");
+        let mut retry = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new(format!("{}  {msg}", kit::icon::ERROR)).color(p.danger));
+            retry = kit::button(ui, Some(kit::icon::REFRESH), "Try again").clicked();
+        });
+        refresh |= retry;
+        ui.add_space(4.0);
+    }
+    if refresh {
+        state.guide = Loaded::Idle;
+        state.jobs = Loaded::Idle;
+        state.rules = Loaded::Idle;
+        state.recorded = Loaded::Idle;
+        state.history = Loaded::Idle;
+        state.scrolled_to_now = false;
+    }
 
     let now = chrono::Utc::now().timestamp();
     // Where the timeline opens: now for today, midnight for a later day.
@@ -795,15 +1058,16 @@ pub fn show(
             .map(|(number, names)| format!("{number} ({})", names.join(" / ")))
             .collect::<Vec<_>>()
             .join(", ");
-        ui.colored_label(
-            egui::Color32::from_rgb(230, 160, 30),
-            format!(
-                "⚠ Channel{} {numbers} {} showing under conflicting names from different tuners — your HDHomeRun tuners likely need to rescan channels.",
+        ui.label(
+            RichText::new(format!(
+                "{}  Channel{} {numbers} {} showing under conflicting names from different tuners. Your HDHomeRun tuners likely need to rescan channels.",
+                kit::icon::WARNING,
                 if state.channel_name_conflicts.len() == 1 { "" } else { "s" },
                 if state.channel_name_conflicts.len() == 1 { "is" } else { "are" },
-            ),
+            ))
+            .color(p.warn),
         );
-        ui.separator();
+        ui.add_space(4.0);
     }
 
     let guide_ready = matches!(state.guide, Loaded::Ready(_));
@@ -932,13 +1196,13 @@ pub fn show(
         progs.sort_by_key(|p| p.start);
     }
 
-    let timeline_width = ((window_end - origin).max(0) as f32 / 60.0) * PIXELS_PER_MIN;
+    let timeline_width = ((window_end - origin).max(0) as f32 / 60.0) * ppm;
     // The ruler now lives outside the vertical scroll (see below, "Excel"
     // frozen-header style), so the scrolled body's own height no longer
     // includes it.
     let body_height = rows.len() as f32 * ROW_HEIGHT;
 
-    let x_for_time = |t: i64| -> f32 { (t - origin) as f32 / 60.0 * PIXELS_PER_MIN };
+    let x_for_time = |t: i64| -> f32 { (t - origin) as f32 / 60.0 * ppm };
     // Aligns a timestamp to its nearest *preceding* hour — used for the
     // default/"Now" position and for search jumps alike, so the viewport's
     // left edge lands on (or before) a program's own start instead of some
@@ -956,11 +1220,11 @@ pub fn show(
             // the new origin. Otherwise the user has scrolled: keep their
             // time in view.
             let prev_now_x =
-                ((hour_align(focus) - prev_origin) as f32 / 60.0 * PIXELS_PER_MIN).max(0.0);
+                ((hour_align(focus) - prev_origin) as f32 / 60.0 * ppm).max(0.0);
             if (prev_offset_x - prev_now_x).abs() < 1.0 {
                 state.scrolled_to_now = false;
             } else {
-                let shift = (prev_origin - origin) as f32 / 60.0 * PIXELS_PER_MIN;
+                let shift = (prev_origin - origin) as f32 / 60.0 * ppm;
                 state.pending_scroll_x = Some((prev_offset_x + shift).max(0.0));
             }
         }
@@ -1062,6 +1326,92 @@ pub fn show(
     let current_match: Option<SearchMatch> =
         state.search_matches.get(state.search_match_idx).cloned();
 
+    // Keyboard cursor: one program cell, found by row and time. Programs per
+    // row are built once here (the grid draws from the same lists).
+    let row_progs: Vec<Vec<GuideProgram>> = rows
+        .iter()
+        .map(|chan| match programs_by_channel.get(chan.number.as_str()) {
+            Some(ps) if !ps.is_empty() => ps.iter().map(|p| (*p).clone()).collect(),
+            // Starts at "now", not `origin` — `origin` can reach back a full
+            // day via the history merge, and a channel with no real data of
+            // its own shouldn't grow a day of fake past placeholders.
+            _ => synthetic_blocks(chan, focus, window_end - focus),
+        })
+        .collect();
+    let mut activate: Option<(usize, usize)> = None;
+    if rows.is_empty() {
+        state.cursor = None;
+    } else if let Some(c) = state.cursor.as_mut() {
+        c.row = c.row.min(rows.len() - 1);
+    }
+    if let (true, Some(k)) = (guide_ready && !rows.is_empty(), key) {
+        let default_time = day_start(state.day).unwrap_or(now);
+        let page = ((((ui.available_height() - RULER_HEIGHT) / ROW_HEIGHT) as isize) - 1).max(1);
+        let existing = state.cursor;
+        let mut cur = existing.unwrap_or(GuideCursor { row: 0, time: default_time });
+        let mut reveal = Reveal::None;
+        let moving = matches!(
+            k,
+            GuideKey::Row(_)
+                | GuideKey::Program(_)
+                | GuideKey::Page(_)
+                | GuideKey::First
+                | GuideKey::Last
+                | GuideKey::Now
+        );
+        if existing.is_none() && moving {
+            // The first movement key only shows the cursor (first channel,
+            // airing program).
+            reveal = Reveal::Cell;
+        } else {
+            match k {
+                GuideKey::Row(d) => {
+                    cur.row = step_index(cur.row, rows.len(), d);
+                    reveal = Reveal::Row;
+                }
+                GuideKey::Page(d) => {
+                    cur.row = step_index(cur.row, rows.len(), d * page);
+                    reveal = Reveal::Row;
+                }
+                GuideKey::First => {
+                    cur.row = 0;
+                    reveal = Reveal::Row;
+                }
+                GuideKey::Last => {
+                    cur.row = rows.len() - 1;
+                    reveal = Reveal::Row;
+                }
+                GuideKey::Program(d) => {
+                    let progs = &row_progs[cur.row];
+                    if let Some(i) = program_at(progs, cur.time) {
+                        cur.time = progs[step_index(i, progs.len(), d)].start;
+                    }
+                    reveal = Reveal::Cell;
+                }
+                GuideKey::Now => {
+                    cur.time = default_time;
+                    reveal = Reveal::Cell;
+                }
+                GuideKey::Detail => {
+                    activate = program_at(&row_progs[cur.row], cur.time).map(|i| (cur.row, i));
+                }
+                GuideKey::Watch => action = LiveAction::Play(rows[cur.row].clone()),
+                GuideKey::Day(_) => {}
+            }
+        }
+        state.cursor = Some(cur);
+        if reveal != Reveal::None {
+            state.reveal = reveal;
+        }
+    }
+    let cursor_prog: Option<(usize, usize)> = if guide_ready {
+        state.cursor.and_then(|c| {
+            program_at(row_progs.get(c.row)?, c.time).map(|i| (c.row, i))
+        })
+    } else {
+        None
+    };
+
     // The time ruler now lives outside the vertical scroll entirely —
     // "Excel"-style frozen header row — rather than scrolling away with the
     // channel list beneath it. Its space is reserved here (a fixed-size
@@ -1075,7 +1425,15 @@ pub fn show(
     let ruler_slot: Option<(egui::Rect, egui::Painter)> = if guide_ready {
         let (resp, painter) = ui
             .horizontal_top(|ui| {
-                ui.add_space(CHANNEL_COL_WIDTH);
+                ui.spacing_mut().item_spacing.x = 0.0;
+                // Corner above the channel column.
+                let (corner, _) = ui.allocate_exact_size(
+                    egui::vec2(col_w, RULER_HEIGHT),
+                    egui::Sense::hover(),
+                );
+                ui.painter().rect_filled(corner, 0.0, p.surface);
+                ui.painter().hline(corner.x_range(), corner.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.border));
+                ui.painter().vline(corner.right() - 0.5, corner.y_range(), egui::Stroke::new(1.0_f32, p.border));
                 ui.allocate_painter(
                     egui::vec2(ui.available_width(), RULER_HEIGHT),
                     egui::Sense::hover(),
@@ -1096,6 +1454,7 @@ pub fn show(
     let timeline_offset_x: Option<f32> = vertical_scroll
         .show(ui, |ui| {
             ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
                 // Frozen channel column — not wrapped in its own horizontal
                 // ScrollArea, so it never scrolls sideways; shares the
                 // outer vertical scroll with the timeline so rows stay
@@ -1104,93 +1463,48 @@ pub fn show(
                     // Zero item spacing — the timeline's row positions are
                     // computed with pure `row_idx * ROW_HEIGHT` pixel math
                     // (no per-row gap), so this column's rows must be laid
-                    // out identically or they drift out of alignment with
-                    // every widget egui would otherwise insert its default
-                    // spacing after (confirmed as the actual cause of a
-                    // reported misalignment bug, not a guess).
+                    // out identically or they drift out of alignment.
                     ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.set_width(CHANNEL_COL_WIDTH);
-                    // Matches the theme's own tone rather than contrasting
-                    // against it: dark mode gets a dark (80% gray) plate,
-                    // light mode gets a light (20% gray) one.
-                    let logo_bg = if ui.visuals().dark_mode {
-                        egui::Color32::from_gray(51)
-                    } else {
-                        egui::Color32::from_gray(204)
-                    };
+                    ui.set_width(col_w);
+                    let logo_bg = p.logo_plate();
+                    let line = egui::Stroke::new(1.0_f32, p.border);
                     for (row_idx, c) in rows.iter().enumerate() {
-                        let (rect, _resp) = ui.allocate_exact_size(
-                            egui::vec2(CHANNEL_COL_WIDTH, ROW_HEIGHT),
+                        let (rect, resp) = ui.allocate_exact_size(
+                            egui::vec2(col_w, ROW_HEIGHT),
                             egui::Sense::hover(),
                         );
-                        // Same inset, rounding, and stroke as a guide grid
-                        // cell — this row is now its own bordered "cell",
-                        // matching the timeline's appearance exactly rather
-                        // than a plain bottom hairline.
-                        let inset = CELL_SPACING / 2.0;
-                        let cell_rect = egui::Rect::from_min_max(
-                            egui::pos2(rect.left() + inset, rect.top() + inset),
-                            egui::pos2(rect.right() - inset, rect.bottom() - inset),
-                        );
-                        let mut cell_fill = ui.visuals().extreme_bg_color;
-                        let mut cell_stroke = egui::Stroke::new(
-                            1.5_f32,
-                            ui.visuals().widgets.noninteractive.bg_stroke.color,
-                        );
-                        if matches!(&current_match, Some(SearchMatch::Channel { row_idx: r }) if *r == row_idx) {
-                            cell_fill = mix(cell_fill, SEARCH_HIGHLIGHT, 0.55);
-                            cell_stroke = egui::Stroke::new(2.5_f32, SEARCH_HIGHLIGHT);
+                        if compact {
+                            // The column is logo + number only; the name
+                            // lives in the tooltip.
+                            resp.on_hover_text(&c.name);
                         }
-                        ui.painter().rect(cell_rect, 6.0, cell_fill, cell_stroke);
+                        let is_match = matches!(&current_match, Some(SearchMatch::Channel { row_idx: r }) if *r == row_idx);
+                        ui.painter().rect_filled(rect, 0.0, if is_match { p.selection } else { p.surface });
+                        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, line);
+                        ui.painter().vline(rect.right() - 0.5, rect.y_range(), line);
+                        if is_match {
+                            kit::accent_bar(ui.painter(), rect);
+                        }
 
                         // The logo box is always reserved at the same
-                        // position and size — whether or not this channel
-                        // actually has one — so `text_left` (and therefore
-                        // where every row's number/name starts) lines up
-                        // across the whole column regardless of which rows
-                        // happen to have logo data. A channel with no logo
-                        // gets a plain background-colored spacer instead of
-                        // the contrast plate: nothing to contrast against,
-                        // so it should just blend in rather than draw a
-                        // conspicuous empty box.
+                        // position and size, so text lines up down the
+                        // column whether or not a channel has a logo.
                         let logo_rect = egui::Rect::from_min_size(
-                            egui::pos2(cell_rect.left() + 4.0, cell_rect.center().y - LOGO_SIZE / 2.0),
+                            egui::pos2(rect.left() + 10.0, rect.center().y - LOGO_SIZE / 2.0),
                             egui::vec2(LOGO_SIZE, LOGO_SIZE),
                         );
-                        let text_left = logo_rect.right() + 6.0;
+                        let text_left = logo_rect.right() + 8.0;
+                        let small_r = theme::small_radius();
                         if let Some(logo_url) = crate::api::live::channel_logo_url(c, server_url) {
-                            // The backing plate behind the logo — most
-                            // channel logos are transparent-background PNGs,
-                            // and a dark-ink logo on this app's dark theme
-                            // (or a light-ink one in light theme) was
-                            // otherwise nearly invisible. Painted before the
-                            // image so its own transparency composites on top.
-                            ui.painter().rect_filled(logo_rect, 3.0, logo_bg);
-                            // Plain `paint_at(ui, logo_rect)` was ruled out
-                            // (confirmed via egui's own source) since it
-                            // skips `calc_size` and always stretches into
-                            // whatever rect it's given, ignoring aspect
-                            // ratio — that's what was squashing non-square
-                            // logos into ovals. `ui.put(rect, image)` fixed
-                            // that (it does respect aspect ratio) but turned
-                            // out to have its own real bug: `Ui::put` calls
-                            // `allocate_new_ui`, which — confirmed via source
-                            // — advances the *parent* Ui's layout cursor a
-                            // second time (`placer.advance_after_rects`),
-                            // conflicting with this loop's own manual
-                            // per-row cursor management via
-                            // `allocate_exact_size` above and drifting every
-                            // row further down the list, worse for rows
-                            // further down (the exact "channel column isn't
-                            // aligned to the grid" bug reported after that
-                            // round). Fixed by computing the aspect-correct
-                            // "contain" sub-rect ourselves — the same
-                            // scale-to-fit math `ImageFit::Fraction` does
-                            // internally — and handing that to `paint_at`
-                            // instead, which never touches Ui layout state
-                            // at all, matching every other call in this
-                            // row's otherwise fully Painter-driven layout.
-                            let image = egui::Image::new(logo_url).rounding(3.0).show_loading_spinner(true);
+                            // Plate first, so the logo's own transparency
+                            // composites on top of it.
+                            ui.painter().rect_filled(logo_rect, small_r, logo_bg);
+                            // Aspect-correct "contain" rect computed by hand
+                            // and painted with `paint_at`, which never
+                            // touches Ui layout state (`ui.put` advances the
+                            // parent cursor and drifts rows out of
+                            // alignment with the timeline).
+                            let image = egui::Image::new(logo_url).rounding(small_r).show_loading_spinner(true);
                             let natural_size =
                                 image.load_for_size(ui.ctx(), logo_rect.size()).ok().and_then(|t| t.size());
                             let paint_rect = match natural_size {
@@ -1201,54 +1515,65 @@ pub fn show(
                                 _ => logo_rect,
                             };
                             image.paint_at(ui, paint_rect);
-                        } else {
-                            // Blends into the cell's own background now that
-                            // each row is its own bordered box, rather than
-                            // the surrounding panel's — `panel_fill` would
-                            // otherwise show up as a mismatched patch inside
-                            // the cell's border.
-                            ui.painter().rect_filled(logo_rect, 3.0, cell_fill);
                         }
 
-                        let star = if c.favorited { " ★" } else { "" };
-                        // A long channel name previously overran the cell
-                        // and visibly overlapped the timeline next to it —
-                        // `Painter::text` has no width limit or clipping of
-                        // its own. Single-line ellipsis truncation, not
-                        // wrapping: matches every other channel-name
-                        // rendering in this app (`selectable_truncated_
-                        // label`), and this cell's fixed `ROW_HEIGHT`
-                        // leaves no headroom for a genuine second line
-                        // without reopening the channel-column/timeline
-                        // vertical-alignment bugs this file has already
-                        // been through more than once. Same `into_galley`
-                        // truncation technique the timeline's own program
-                        // titles already use, just vertically centered
-                        // (`Painter::galley` anchors top-left, unlike
-                        // `Painter::text`'s `Align2`).
-                        let label_galley = egui::WidgetText::from(format!(
-                            "{}  {}{}",
-                            c.number, c.name, star
-                        ))
-                        .into_galley(
-                            ui,
-                            Some(egui::TextWrapMode::Truncate),
-                            (cell_rect.right() - text_left - 4.0).max(0.0),
-                            egui::TextStyle::Body.resolve(ui.style()),
-                        );
-                        let label_pos = egui::pos2(
-                            text_left,
-                            cell_rect.center().y - label_galley.size().y / 2.0,
-                        );
+                        // Name over number. Long names are truncated: the
+                        // painter has no clipping of its own and the name
+                        // would otherwise overlap the timeline.
+                        let avail = (rect.right() - text_left - 8.0).max(0.0);
+                        if compact {
+                            let num_galley = egui::WidgetText::from(
+                                egui::RichText::new(&c.number).color(p.fg_dim),
+                            )
+                            .into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Truncate),
+                                avail,
+                                egui::TextStyle::Small.resolve(ui.style()),
+                            );
+                            let pos = egui::pos2(
+                                text_left,
+                                rect.center().y - num_galley.size().y / 2.0,
+                            );
+                            ui.painter().galley(pos, num_galley, p.fg_dim);
+                            continue;
+                        }
+                        let name = if c.favorited {
+                            format!("{} {}", c.name, kit::icon::STAR)
+                        } else {
+                            c.name.clone()
+                        };
+                        let name_galley = egui::WidgetText::from(egui::RichText::new(name).color(p.fg))
+                            .into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Truncate),
+                                avail,
+                                egui::TextStyle::Body.resolve(ui.style()),
+                            );
+                        let num_galley = egui::WidgetText::from(egui::RichText::new(&c.number).color(p.fg_dim))
+                            .into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Truncate),
+                                avail,
+                                egui::TextStyle::Small.resolve(ui.style()),
+                            );
+                        let total = name_galley.size().y + num_galley.size().y + 1.0;
+                        let top = rect.center().y - total / 2.0;
+                        let name_h = name_galley.size().y;
+                        ui.painter().galley(egui::pos2(text_left, top), name_galley, p.fg);
                         ui.painter()
-                            .galley(label_pos, label_galley, ui.visuals().text_color());
+                            .galley(egui::pos2(text_left, top + name_h + 1.0), num_galley, p.fg_dim);
                     }
                 });
 
                 if !guide_ready {
                     ui.vertical(|ui| {
-                        ui.add_space(8.0);
-                        ui.label("Loading guide…");
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            ui.add_space(12.0);
+                            ui.spinner();
+                            ui.label(RichText::new("Loading guide…").color(p.fg_dim));
+                        });
                     });
                     return None;
                 }
@@ -1280,45 +1605,21 @@ pub fn show(
 
                     for (row_idx, chan) in rows.iter().enumerate() {
                         let row_top = origin_pos.y + row_idx as f32 * ROW_HEIGHT;
-                        let programs: Vec<GuideProgram> = match programs_by_channel.get(chan.number.as_str()) {
-                            Some(ps) if !ps.is_empty() => ps.iter().map(|p| (*p).clone()).collect(),
-                            // Starts at "now", not `origin` — `origin` can
-                            // now reach back a full day via the optional
-                            // history merge, and a channel with *no* real
-                            // data of its own shouldn't grow a full day of
-                            // fake past placeholder blocks implying history
-                            // that was never actually captured.
-                            _ => synthetic_blocks(chan, focus, window_end - focus),
-                        };
+                        let programs = &row_progs[row_idx];
 
                         for (prog_idx, prog) in programs.iter().enumerate() {
                             let x0 = origin_pos.x + x_for_time(prog.start).max(0.0);
                             let x1 = origin_pos.x + x_for_time(prog.stop);
-                            // Symmetric inset on all four sides — half of
-                            // `CELL_SPACING` each, so two adjacent cells
-                            // (in the same row, or the row above/below)
-                            // combine to the full 5px gap, not just this
-                            // one side's half of it.
-                            let inset = CELL_SPACING / 2.0;
-                            // Guards the *inset* result, not just the raw
-                            // `x1 <= x0` — a real bug found via a crash
-                            // report: a short-duration program (under
-                            // ~75s of on-screen width at this zoom level)
-                            // could pass a plain `x1 <= x0` check yet still
-                            // end up with `x1 - inset < x0 + inset` once
-                            // the border inset was subtracted, producing an
-                            // inverted `block_rect` (`right() < left()`)
-                            // that `f32::clamp` below then panicked on
-                            // (`min > max`). Skipping anything too narrow
-                            // to show a properly inset cell at all avoids
-                            // the inversion outright, not just this one
-                            // symptom of it.
-                            if x1 - x0 <= CELL_SPACING {
+                            // Cells share edges and are separated by 1px
+                            // borders. Skipping anything under a pixel wide
+                            // also avoids an inverted rect (a short program
+                            // once crashed `f32::clamp` with min > max).
+                            if x1 - x0 <= 1.0 {
                                 continue;
                             }
                             let block_rect = egui::Rect::from_min_max(
-                                egui::pos2(x0 + inset, row_top + inset),
-                                egui::pos2(x1 - inset, row_top + ROW_HEIGHT - inset),
+                                egui::pos2(x0, row_top),
+                                egui::pos2(x1, row_top + ROW_HEIGHT),
                             );
 
                             let is_past = prog.stop <= now;
@@ -1364,59 +1665,58 @@ pub fn show(
                                 .ctx()
                                 .animate_bool_with_time(id.with("hover"), resp.hovered(), 0.1);
 
-                            let mut fill = if is_past {
-                                ui.visuals().faint_bg_color
-                            } else {
-                                ui.visuals().extreme_bg_color
-                            };
-                            if is_current {
-                                fill = ui.visuals().selection.bg_fill.gamma_multiply(0.35);
+                            let mut fill = if is_current { p.selection } else { p.bg };
+                            if hover_t > 0.0 && !is_current {
+                                fill = mix(fill, p.raised, hover_t);
+                            } else if hover_t > 0.0 {
+                                fill = mix(fill, p.raised, hover_t * 0.5);
                             }
-                            if hover_t > 0.0 {
-                                fill = mix(fill, ui.visuals().widgets.hovered.bg_fill, hover_t * 0.6);
-                            }
-                            // Recording/scheduled status is conveyed entirely
-                            // by the circle/bullseye indicator on the title
-                            // line (see below), not by the border — every
-                            // block gets the same rounded hairline regardless
-                            // of status.
-                            let mut stroke = egui::Stroke::new(
-                                1.5_f32,
-                                ui.visuals().widgets.noninteractive.bg_stroke.color,
+                            let cell_round = theme::small_radius();
+                            painter.rect(
+                                block_rect,
+                                cell_round,
+                                fill,
+                                egui::Stroke::new(1.0_f32, p.border),
                             );
-                            // The active search match gets a distinct gold
-                            // highlight, painted last so it wins over both
-                            // the "current program" tint and any hover blend
-                            // — the whole point is to be unambiguous after a
-                            // jump, even if the cell also happens to be
-                            // hovered or airing now.
+                            if is_current {
+                                kit::accent_bar(&painter, block_rect);
+                            }
+                            // The active search match gets an accent outline,
+                            // painted last so it wins over hover and tint.
                             if is_search_highlight {
-                                fill = mix(fill, SEARCH_HIGHLIGHT, 0.55);
-                                stroke = egui::Stroke::new(2.5_f32, SEARCH_HIGHLIGHT);
+                                painter.rect_stroke(
+                                    block_rect.shrink(1.0),
+                                    cell_round,
+                                    egui::Stroke::new(2.0_f32, p.accent),
+                                );
                             }
 
-                            painter.rect(block_rect, 6.0, fill, stroke);
+                            if cursor_prog == Some((row_idx, prog_idx)) {
+                                painter.rect_stroke(
+                                    block_rect.shrink(1.0),
+                                    cell_round,
+                                    egui::Stroke::new(2.0_f32, p.accent),
+                                );
+                                if state.reveal != Reveal::None {
+                                    let mut target = block_rect;
+                                    let view = ui.clip_rect();
+                                    let seen = block_rect.intersect(view);
+                                    if state.reveal == Reveal::Row && seen.width() > 1.0 {
+                                        target.min.x = seen.min.x;
+                                        target.max.x = seen.max.x;
+                                    } else {
+                                        target.max.x = target.max.x.min(target.min.x + 240.0);
+                                    }
+                                    ui.scroll_to_rect(target, None);
+                                    state.reveal = Reveal::None;
+                                }
+                            }
 
-                            let text_color = if is_past {
-                                ui.visuals().weak_text_color()
-                            } else {
-                                ui.visuals().text_color()
-                            };
-                            const RECORDING_RED: egui::Color32 = egui::Color32::from_rgb(220, 50, 50);
-                            const NEW_AMBER: egui::Color32 = egui::Color32::from_rgb(255, 190, 60);
-                            let small_font = egui::FontId::proportional(CELL_FONT_SIZE);
+                            let text_color = if is_past { p.fg_muted } else { p.fg };
+                            let meta_color = if is_past { p.fg_muted } else { p.fg_dim };
+                            let title_font = egui::TextStyle::Body.resolve(ui.style());
+                            let small_font = egui::TextStyle::Small.resolve(ui.style());
 
-                            // Painted directly (`circle_filled`/
-                            // `circle_stroke`), not as a text glyph — found
-                            // via screenshot that "●"/"◎" render as
-                            // fixed-color emoji-style glyphs on this font
-                            // stack (egui's bundled emoji font ignores the
-                            // requested `TextFormat` color entirely), which
-                            // is why an earlier attempt at this rendered as
-                            // a red-and-white icon instead of a plain red
-                            // shape. A manually painted circle has no such
-                            // ambiguity and matches "red circle"/"red
-                            // bullseye" exactly.
                             // A program that started well before the
                             // current scroll position (a movie, a
                             // multi-hour placeholder block) otherwise has
@@ -1430,81 +1730,81 @@ pub fn show(
                             // for wide bars — clamped to the block's own
                             // bounds so it never text overflows past either
                             // edge.
-                            let text_left_edge = if visible_left - x0 > 60.0 * PIXELS_PER_MIN {
+                            let text_left_edge = if visible_left - x0 > 60.0 * ppm {
                                 visible_left.clamp(block_rect.left(), block_rect.right())
                             } else {
                                 block_rect.left()
                             };
-                            let mut title_left = text_left_edge + 3.0;
+                            let mut title_left = text_left_edge + 8.0;
+                            let title_top = block_rect.top() + 6.0;
                             if is_existing_recording || is_scheduled_new {
-                                let indicator_center =
-                                    egui::pos2(title_left + 4.0, block_rect.top() + 2.0 + small_font.size / 2.0);
+                                // Painted shapes, not glyphs: a filled dot is
+                                // an existing/in-progress recording, a ring
+                                // with a dot is a scheduled one.
+                                let indicator_center = egui::pos2(
+                                    title_left + 4.0,
+                                    title_top + title_font.size / 2.0 + 1.0,
+                                );
                                 if is_existing_recording {
-                                    painter.circle_filled(indicator_center, 4.0, RECORDING_RED);
+                                    painter.circle_filled(indicator_center, 4.0, p.danger);
                                 } else {
-                                    // Bullseye: a ring plus a small filled
-                                    // center dot.
-                                    painter.circle_stroke(indicator_center, 4.0, egui::Stroke::new(1.3_f32, RECORDING_RED));
-                                    painter.circle_filled(indicator_center, 1.4, RECORDING_RED);
+                                    painter.circle_stroke(indicator_center, 4.0, egui::Stroke::new(1.3_f32, p.danger));
+                                    painter.circle_filled(indicator_center, 1.4, p.danger);
                                 }
-                                title_left += 11.0;
+                                title_left += 12.0;
                             }
 
-                            // A `LayoutJob` (not a plain string) since the
-                            // pass star/NEW tag need their own colors
-                            // distinct from the title — built as one job
-                            // rather than separate painter calls so
-                            // truncation (`TextWrapMode::Truncate`, via
-                            // `into_galley` below) accounts for all of it
-                            // at once instead of clipping the title without
-                            // knowing the tag needs room too.
+                            // One `LayoutJob` so truncation accounts for the
+                            // pass star and "new" tag, not just the title.
                             let mut title_job = egui::text::LayoutJob::default();
                             if has_pass && !is_existing_recording && !is_scheduled_new {
                                 title_job.append(
-                                    "★ ",
+                                    &format!("{} ", kit::icon::STAR),
                                     0.0,
-                                    egui::TextFormat { font_id: small_font.clone(), color: text_color, ..Default::default() },
+                                    egui::TextFormat { font_id: title_font.clone(), color: p.special, ..Default::default() },
                                 );
                             }
                             title_job.append(
                                 &prog.title,
                                 0.0,
-                                egui::TextFormat { font_id: small_font.clone(), color: text_color, ..Default::default() },
+                                egui::TextFormat { font_id: title_font.clone(), color: text_color, ..Default::default() },
                             );
                             if prog.is_new {
                                 title_job.append(
-                                    " NEW",
+                                    "  new",
                                     0.0,
-                                    egui::TextFormat { font_id: small_font.clone(), color: NEW_AMBER, ..Default::default() },
+                                    egui::TextFormat {
+                                        font_id: small_font.clone(),
+                                        color: if is_past { p.fg_muted } else { p.info },
+                                        ..Default::default()
+                                    },
                                 );
                             }
                             let title_galley = egui::WidgetText::from(title_job).into_galley(
                                 ui,
                                 Some(egui::TextWrapMode::Truncate),
-                                (block_rect.right() - title_left - 1.0).max(0.0),
-                                small_font.clone(),
+                                (block_rect.right() - title_left - 6.0).max(0.0),
+                                title_font.clone(),
                             );
-                            let title_pos = egui::pos2(title_left, block_rect.top() + 2.0);
+                            let title_pos = egui::pos2(title_left, title_top);
                             painter.galley(title_pos, title_galley.clone(), text_color);
 
-                            // Second line: as much of the description as
-                            // fits, single-line-truncated the same way —
-                            // only painted if it actually fits within the
-                            // block's remaining height, so a very short
-                            // slot doesn't get an overlapping second line.
-                            if let Some(desc) = prog.desc.as_deref().filter(|d| !d.trim().is_empty()) {
-                                let line2_x = text_left_edge + 3.0;
-                                let line2_y = title_pos.y + title_galley.size().y + 1.0;
-                                if line2_y + small_font.size <= block_rect.bottom() {
-                                    let desc_color = ui.visuals().weak_text_color();
-                                    let desc_galley = egui::WidgetText::from(desc).into_galley(
-                                        ui,
-                                        Some(egui::TextWrapMode::Truncate),
-                                        (block_rect.right() - line2_x - 1.0).max(0.0),
-                                        small_font.clone(),
-                                    );
-                                    painter.galley(egui::pos2(line2_x, line2_y), desc_galley, desc_color);
-                                }
+                            // Second line: the description when there is one,
+                            // else the time range. Only painted if it fits.
+                            let line2_x = text_left_edge + 8.0;
+                            let line2_y = title_pos.y + title_galley.size().y + 2.0;
+                            if line2_y + small_font.size <= block_rect.bottom() {
+                                let line2: String = match prog.desc.as_deref().filter(|d| !d.trim().is_empty()) {
+                                    Some(d) => d.to_string(),
+                                    None => format!("{} to {}", format_time(prog.start), format_time(prog.stop)),
+                                };
+                                let g = egui::WidgetText::from(line2).into_galley(
+                                    ui,
+                                    Some(egui::TextWrapMode::Truncate),
+                                    (block_rect.right() - line2_x - 6.0).max(0.0),
+                                    small_font.clone(),
+                                );
+                                painter.galley(egui::pos2(line2_x, line2_y), g, meta_color);
                             }
 
                             // Anything clickable at all — a future/current
@@ -1524,7 +1824,7 @@ pub fn show(
                             // affected rows. `(row_idx, prog_idx)` is unique
                             // by construction regardless of data quality.
                             if interactive {
-                                if resp.clicked() {
+                                if resp.clicked() || activate == Some((row_idx, prog_idx)) {
                                     if is_past {
                                         if let Some(file_id) = recorded_file_id {
                                             action = LiveAction::OpenPastRecording {
@@ -1581,12 +1881,13 @@ pub fn show(
                         }
                     }
 
-                    // "Now" line, drawn last so it sits above program blocks.
+                    // "Now" line: the screen's one accent moment, drawn last
+                    // so it sits above program blocks.
                     let now_x = origin_pos.x + x_for_time(now);
                     painter.vline(
                         now_x,
                         origin_pos.y..=(origin_pos.y + body_height),
-                        egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(220, 50, 50)),
+                        egui::Stroke::new(2.0_f32, p.accent),
                     );
                 });
                 Some(output.state.offset.x)
@@ -1601,31 +1902,37 @@ pub fn show(
     // content into the strip reserved earlier — see `ruler_slot`'s doc
     // comment for why this has to happen in this order.
     if let (Some((ruler_rect, ruler_painter)), Some(offset_x)) = (ruler_slot, timeline_offset_x) {
-        ruler_painter.rect_filled(ruler_rect, 0.0, ui.visuals().panel_fill);
+        let line = egui::Stroke::new(1.0_f32, p.border);
+        ruler_painter.rect_filled(ruler_rect, 0.0, p.surface);
+        let small_font = egui::TextStyle::Small.resolve(ui.style());
         let mut t = origin - (origin % 1800);
         while t <= window_end {
             let x = ruler_rect.left() + x_for_time(t) - offset_x;
             if x >= ruler_rect.left() - 1.0 && x <= ruler_rect.right() {
-                ruler_painter.vline(
-                    x,
-                    ruler_rect.top()..=ruler_rect.bottom(),
-                    ui.visuals().widgets.noninteractive.bg_stroke,
-                );
+                ruler_painter.vline(x, (ruler_rect.bottom() - 8.0)..=ruler_rect.bottom(), line);
                 ruler_painter.text(
-                    egui::pos2(x + 3.0, ruler_rect.top() + 2.0),
-                    egui::Align2::LEFT_TOP,
+                    egui::pos2(x + 4.0, ruler_rect.center().y),
+                    egui::Align2::LEFT_CENTER,
                     format_hour_tick(t),
-                    egui::FontId::proportional(RULER_FONT_SIZE),
-                    ui.visuals().weak_text_color(),
+                    small_font.clone(),
+                    p.fg_dim,
                 );
             }
             t += 1800;
         }
-        ruler_painter.hline(
-            ruler_rect.x_range(),
-            ruler_rect.bottom(),
-            ui.visuals().widgets.noninteractive.bg_stroke,
+        ruler_painter.hline(ruler_rect.x_range(), ruler_rect.bottom() - 0.5, line);
+
+        // Current-time pill on the accent "now" line.
+        let now_x = ruler_rect.left() + x_for_time(now) - offset_x;
+        let galley = ruler_painter.layout_no_wrap(format_time(now), small_font, p.on_accent);
+        let pill = egui::Rect::from_center_size(
+            egui::pos2(now_x, ruler_rect.center().y),
+            galley.size() + egui::vec2(12.0, 4.0),
         );
+        if pill.left() >= ruler_rect.left() - 1.0 && pill.right() <= ruler_rect.right() + 1.0 {
+            ruler_painter.rect_filled(pill, theme::small_radius(), p.accent);
+            ruler_painter.galley(pill.center() - galley.size() * 0.5, galley, p.on_accent);
+        }
     }
 
     // The middle of the grid's own display area (this `ui` is the
@@ -1646,7 +1953,21 @@ pub fn show(
     if let Some(choice) = &state.play_choice {
         let mut open = true;
         let mut chosen: Option<LiveAction> = None;
-        egui::Window::new(&choice.title)
+        nav::set_modal_open(ui.ctx(), true);
+        // Esc closes, Enter watches live (the primary choice).
+        let (esc, enter) = ui.ctx().input_mut(|i| {
+            (
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape),
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter),
+            )
+        });
+        if esc {
+            open = false;
+        }
+        if enter {
+            chosen = Some(LiveAction::Play(choice.channel.clone()));
+        }
+        egui::Window::new(RichText::new(&choice.title).font(theme::bold(14.0)).color(p.fg))
             .id(egui::Id::new(("live_play_choice", &choice.file_id)))
             .collapsible(false)
             .resizable(false)
@@ -1654,12 +1975,13 @@ pub fn show(
             .pivot(egui::Align2::CENTER_CENTER)
             .open(&mut open)
             .show(ui.ctx(), |ui| {
-                ui.label("This is currently being recorded. What would you like to watch?");
+                ui.label("This is being recorded right now. What do you want to watch?");
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
-                    if ui.button("📶 Watch Live").clicked() {
+                    if kit::primary_button(ui, Some(kit::icon::LIVE), "Watch live").clicked() {
                         chosen = Some(LiveAction::Play(choice.channel.clone()));
                     }
-                    if ui.button("⏺ Play Recording").clicked() {
+                    if kit::button(ui, Some(kit::icon::PLAY), "Play recording").clicked() {
                         chosen = Some(LiveAction::PlayRecording {
                             file_id: choice.file_id.clone(),
                         });
@@ -1712,5 +2034,68 @@ mod day_tests {
             chrono::Local::now().date_naive() + chrono::Duration::days(3)
         );
         assert_eq!((start.hour(), start.minute()), (0, 0));
+    }
+}
+
+#[cfg(test)]
+mod cursor_tests {
+    use super::*;
+
+    fn prog(start: i64, stop: i64) -> GuideProgram {
+        GuideProgram {
+            channel: "5".into(),
+            start,
+            stop,
+            title: "t".into(),
+            desc: None,
+            categories: Vec::new(),
+            image: None,
+            series_id: None,
+            program_id: None,
+            is_new: false,
+        }
+    }
+
+    #[test]
+    fn program_at_finds_airing_or_nearest() {
+        let progs = vec![prog(0, 100), prog(100, 200), prog(300, 400)];
+        assert_eq!(program_at(&progs, 0), Some(0));
+        assert_eq!(program_at(&progs, 99), Some(0));
+        assert_eq!(program_at(&progs, 100), Some(1));
+        // In the gap: nearest by edge.
+        assert_eq!(program_at(&progs, 290), Some(2));
+        assert_eq!(program_at(&progs, 210), Some(1));
+        // Outside the data.
+        assert_eq!(program_at(&progs, -50), Some(0));
+        assert_eq!(program_at(&progs, 900), Some(2));
+        assert_eq!(program_at(&[], 5), None);
+    }
+
+    #[test]
+    fn step_index_clamps() {
+        assert_eq!(step_index(0, 3, -1), 0);
+        assert_eq!(step_index(2, 3, 1), 2);
+        assert_eq!(step_index(1, 3, 1), 2);
+        assert_eq!(step_index(1, 3, -5), 0);
+        assert_eq!(step_index(0, 0, 1), 0);
+    }
+
+    #[test]
+    fn keys_map_and_brace_days() {
+        let none = egui::Modifiers::NONE;
+        let t = |s: &str| classify_guide(&egui::Event::Text(s.into()), none);
+        assert_eq!(t("j"), Some(GuideKey::Row(1)));
+        assert_eq!(t("h"), Some(GuideKey::Program(-1)));
+        assert_eq!(t("}"), Some(GuideKey::Day(1)));
+        assert_eq!(t("{"), Some(GuideKey::Day(-1)));
+        assert_eq!(t("x"), None);
+        let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+        assert_eq!(classify_guide(&egui::Event::Text("j".into()), ctrl), None);
+    }
+
+    #[test]
+    fn compact_cell_is_readable() {
+        let (col, ppm) = metrics(WidthClass::Compact);
+        assert!(col <= 96.0 && ppm * 30.0 >= 110.0);
     }
 }

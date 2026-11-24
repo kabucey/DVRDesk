@@ -12,7 +12,9 @@
 use crate::api::guide::GuideProgram;
 use crate::api::types::Channel;
 
-use super::Loaded;
+use super::{kit, nav, Loaded};
+use crate::theme::{self, palette};
+use egui::RichText;
 
 pub struct RecordDialogState {
     pub channel: Channel,
@@ -91,8 +93,22 @@ pub fn show(
 ) -> DialogAction {
     let mut action = DialogAction::None;
     let mut open = true;
+    // Modal: the grid's keys stay off while this is up.
+    nav::set_modal_open(ctx, true);
+    // Esc closes, Enter records; skipped while a field (the padding drag
+    // values) is being edited, which uses both keys itself.
+    let mut enter = false;
+    if !ctx.wants_keyboard_input() {
+        ctx.input_mut(|i| {
+            if i.consume_key(egui::Modifiers::NONE, egui::Key::Escape) {
+                open = false;
+            }
+            enter = i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+        });
+    }
 
-    egui::Window::new(&state.program.title)
+    let p = palette();
+    egui::Window::new(RichText::new(&state.program.title).font(theme::bold(14.0)).color(p.fg))
         .id(egui::Id::new((
             "guide_record_dialog",
             &state.program.channel,
@@ -104,22 +120,42 @@ pub fn show(
         .pivot(egui::Align2::CENTER_CENTER)
         .open(&mut open)
         .show(ctx, |ui| {
-            ui.label(format!("{}  {}", state.channel.number, state.channel.name,));
-            let start = crate::ui::live::format_time(state.program.start);
-            let stop = crate::ui::live::format_time(state.program.stop);
-            ui.label(format!("{start} – {stop}"));
+            ui.set_max_width(420.0);
+            let small = |t: String| RichText::new(t).small().color(p.fg_dim);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.label(small(format!(
+                    "{}  {}",
+                    state.channel.number, state.channel.name
+                )));
+                let start = crate::ui::live::format_time(state.program.start);
+                let stop = crate::ui::live::format_time(state.program.stop);
+                ui.label(small(format!("{start} to {stop}")));
+                if state.program.is_new {
+                    kit::pill(ui, "New", p.info);
+                }
+            });
 
             if let Some(desc) = &state.program.desc {
-                ui.add_space(4.0);
-                ui.label(desc);
+                ui.add_space(6.0);
+                ui.label(RichText::new(desc).color(p.fg));
             }
 
-            ui.add_space(8.0);
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label("Start padding (min):");
-                ui.add(egui::DragValue::new(&mut state.pad_start_min).range(0..=60));
-                ui.label("End padding (min):");
-                ui.add(egui::DragValue::new(&mut state.pad_end_min).range(0..=180));
+                ui.label(RichText::new("Start padding").color(p.fg_dim));
+                ui.add(
+                    egui::DragValue::new(&mut state.pad_start_min)
+                        .range(0..=60)
+                        .suffix(" min"),
+                );
+                ui.add_space(8.0);
+                ui.label(RichText::new("End padding").color(p.fg_dim));
+                ui.add(
+                    egui::DragValue::new(&mut state.pad_end_min)
+                        .range(0..=180)
+                        .suffix(" min"),
+                );
             });
 
             let airing_ready = matches!(state.airing, Loaded::Ready(_));
@@ -128,21 +164,23 @@ pub fn show(
             ui.add_space(8.0);
             if airing_failed {
                 if let Loaded::Err(e) = &state.airing {
-                    ui.colored_label(
-                        egui::Color32::RED,
-                        format!("Couldn't look up this airing: {e}"),
-                    );
+                    ui.label(RichText::new(format!(
+                        "{}  Couldn't look up this airing: {e}. Close this and try again.",
+                        kit::icon::ERROR
+                    ))
+                    .color(p.danger));
+                    ui.add_space(4.0);
                 }
             }
 
             ui.horizontal(|ui| {
                 let record_clicked = ui
-                    .add_enabled(
-                        airing_ready && !state.busy,
-                        egui::Button::new("Record this episode"),
-                    )
+                    .add_enabled_ui(airing_ready && !state.busy, |ui| {
+                        kit::primary_button(ui, Some(kit::icon::PLUS), "Record this episode")
+                    })
+                    .inner
                     .clicked();
-                if record_clicked {
+                if record_clicked || (enter && airing_ready && !state.busy) {
                     if let Loaded::Ready(airing) = &state.airing {
                         let pad_start = state.pad_start_min * 60;
                         let pad_end = state.pad_end_min * 60;
@@ -161,13 +199,19 @@ pub fn show(
 
                 if let Some(series_id) = &state.program.series_id {
                     if state.existing_pass {
-                        ui.label("A pass already exists for this series.");
+                        ui.label(
+                            RichText::new("A pass already exists for this series.")
+                                .color(p.fg_dim),
+                        );
                     } else {
                         ui.checkbox(&mut state.new_only, "New episodes only");
-                        if ui
-                            .add_enabled(!state.busy, egui::Button::new("Create Pass"))
-                            .clicked()
-                        {
+                        let pass_clicked = ui
+                            .add_enabled_ui(!state.busy, |ui| {
+                                kit::button(ui, Some(kit::icon::COLLECTION), "Create pass")
+                            })
+                            .inner
+                            .clicked();
+                        if pass_clicked {
                             action = DialogAction::CreatePass {
                                 name: state.program.title.clone(),
                                 image: state.program.image.clone(),
@@ -187,11 +231,11 @@ pub fn show(
             }
             if let Some(Ok(msg)) = &state.message {
                 ui.add_space(6.0);
-                ui.colored_label(egui::Color32::GREEN, msg);
+                ui.label(RichText::new(msg).color(p.ok));
             }
             if let Some(Err(msg)) = &state.message {
                 ui.add_space(6.0);
-                ui.colored_label(egui::Color32::RED, msg);
+                ui.label(RichText::new(msg).color(p.danger));
             }
         });
 

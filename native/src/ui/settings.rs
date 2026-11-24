@@ -20,7 +20,11 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+use egui::RichText;
+
+use super::kit::{self, icon};
 use crate::deploy::{DeployStatus, Deploys};
+use crate::theme::{self, palette};
 use crate::state::settings::{
     AppSettings, DeployKind, DeployTarget, KeybindingsConfig, ServerOption, SkipIntervalsConfig,
 };
@@ -222,14 +226,107 @@ fn is_valid_server_url(url: &str) -> bool {
     }
 }
 
-/// A single-line text field at a fixed width. Plain `text_edit_singleline`
-/// inside a `Grid` is capped at the column's width from the previous frame,
-/// and in a non-last column that starts out as just the header label's
-/// width ("URL", "Key(s)"), so the field never grows and clips its contents.
-/// Allocating an explicit size breaks that loop and widens the column.
-fn text_field(ui: &mut egui::Ui, text: &mut String, width: f32) -> egui::Response {
-    let height = ui.spacing().interact_size.y;
-    ui.add_sized([width, height], egui::TextEdit::singleline(text))
+/// Below this width a label and its control no longer fit side by side.
+const STACK_BELOW: f32 = 560.0;
+const LABEL_W: f32 = 190.0;
+const FIELD_MAX_W: f32 = 480.0;
+
+fn is_stacked(ui: &egui::Ui) -> bool {
+    ui.available_width() < STACK_BELOW
+}
+
+/// A text field filling the width left in the row (capped for readability).
+fn fill_field(ui: &mut egui::Ui, text: &mut String) -> egui::Response {
+    let width = ui.available_width().clamp(60.0, FIELD_MAX_W);
+    ui.add(egui::TextEdit::singleline(text).desired_width(width))
+}
+
+/// One settings row. Wide: the label in a fixed column with the control
+/// beside it. Narrow: the label above and the control below, full width.
+fn form_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+    if is_stacked(ui) {
+        ui.vertical(|ui| {
+            ui.add(
+                egui::Label::new(RichText::new(label).small().color(palette().fg_dim)).wrap(),
+            );
+            add(ui);
+        });
+        ui.add_space(4.0);
+    } else {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(
+                egui::vec2(LABEL_W, 0.0),
+                egui::Layout::top_down(egui::Align::Min),
+                |ui| {
+                    ui.set_width(LABEL_W);
+                    ui.add(egui::Label::new(label).wrap());
+                },
+            );
+            add(ui);
+        });
+    }
+}
+
+/// 1px `border` rule across the available width.
+fn rule_thin(ui: &mut egui::Ui) {
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, palette().border);
+}
+
+/// A settings group: bold section heading with a rule underneath.
+fn group(ui: &mut egui::Ui, title: &str) {
+    ui.add_space(16.0);
+    kit::section(ui, title);
+    rule_thin(ui);
+    ui.add_space(6.0);
+}
+
+/// Help line under a control: Small, `fg_dim`, wrapped at roughly 80 characters.
+fn help(ui: &mut egui::Ui, text: &str) {
+    ui.scope(|ui| {
+        ui.set_max_width(ui.available_width().min(540.0));
+        ui.add(egui::Label::new(RichText::new(text).small().color(palette().fg_dim)).wrap());
+    });
+}
+
+fn panel_frame() -> egui::Frame {
+    let p = palette();
+    egui::Frame::none()
+        .fill(p.surface)
+        .stroke(egui::Stroke::new(1.0_f32, p.border))
+        .rounding(theme::small_radius())
+        .inner_margin(egui::Margin::same(12.0))
+}
+
+/// Secondary button that flips to a checked "Saved" once the draft is saved.
+fn save_button(ui: &mut egui::Ui, saved: bool, label: &str) -> egui::Response {
+    if saved {
+        kit::button(ui, Some(icon::CHECK), "Saved")
+    } else {
+        kit::primary_button(ui, None, label)
+    }
+}
+
+/// Key list editor: the comma-separated field with the parsed keys shown as
+/// small sunken chips beneath it.
+fn key_field(ui: &mut egui::Ui, text: &mut String) {
+    let p = palette();
+    ui.vertical(|ui| {
+        fill_field(ui, text);
+        ui.horizontal_wrapped(|ui| {
+            for key in text.split(',').map(str::trim).filter(|k| !k.is_empty()) {
+                egui::Frame::none()
+                    .fill(p.sunken)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .rounding(theme::small_radius())
+                    .inner_margin(egui::Margin::symmetric(6.0, 1.0))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new(key).small().color(p.fg_dim));
+                    });
+            }
+        });
+    });
 }
 
 fn new_server_id() -> String {
@@ -258,16 +355,20 @@ pub fn show(
 ) -> SettingsAction {
     let mut action = SettingsAction::default();
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.heading("Settings");
-        ui.separator();
-
-        ui.heading("Appearance");
-        let mut theme = settings.theme;
-        theme.radio_buttons(ui);
-        if theme != settings.theme {
-            settings.theme = theme;
-            action.settings_changed = true;
+    let p = palette();
+    kit::page_header(ui, "Settings", |_| {});
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_max_width(720.0_f32.min(ui.available_width()));
+        group(ui, "Appearance");
+        if p.omarchy {
+            ui.label(RichText::new("Colors follow your Omarchy theme.").color(p.fg_muted));
+        } else {
+            let mut theme = settings.theme;
+            theme.radio_buttons(ui);
+            if theme != settings.theme {
+                settings.theme = theme;
+                action.settings_changed = true;
+            }
         }
         if ui
             .checkbox(&mut settings.window_always_on_top, "Keep window on top when not maximized")
@@ -276,22 +377,21 @@ pub fn show(
             action.settings_changed = true;
         }
         if let Some(hint) = crate::ui::always_on_top_hint() {
-            ui.label(egui::RichText::new(hint).small().weak());
+            ui.label(RichText::new(hint).small().color(p.fg_dim));
         }
         ui.add_space(8.0);
-        ui.separator();
 
         let import_frame = if settings.servers.is_empty() {
-            egui::Frame::group(ui.style()).fill(ui.visuals().warn_fg_color.gamma_multiply(0.08))
+            panel_frame().fill(p.warn.gamma_multiply(0.1))
         } else {
-            egui::Frame::group(ui.style())
+            panel_frame()
         };
         import_frame.show(ui, |ui| {
-            ui.heading("Import from DVRDesk (legacy)");
+            kit::section(ui, "Import from DVRDesk (legacy)");
 
             if state.detected_legacy_path.is_some() {
-                ui.colored_label(egui::Color32::GREEN, "Found an existing DVRDesk installation on this machine.");
-                if ui.button("Import Automatically").clicked() {
+                ui.colored_label(p.ok, "Found an existing DVRDesk installation on this machine.");
+                if kit::primary_button(ui, Some(icon::DOWNLOAD), "Import automatically").clicked() {
                     let result = crate::migration::import_from_legacy_install(settings);
                     if result.is_ok() {
                         action.settings_changed = true;
@@ -306,27 +406,28 @@ pub fn show(
                 }
                 match &state.legacy_import_result {
                     Some(Ok(msg)) => {
-                        ui.colored_label(egui::Color32::GREEN, msg);
+                        ui.colored_label(p.ok, msg);
                     }
                     Some(Err(e)) => {
-                        ui.colored_label(egui::Color32::RED, e);
+                        ui.colored_label(p.danger, e);
                     }
                     None => {}
                 }
                 ui.add_space(6.0);
-                ui.label("Or paste settings copied from a different machine:");
+                help(ui, "Or paste settings copied from a different machine:");
             } else {
-                ui.label(
+                help(ui,
                     "In the old DVRDesk app, go to Settings and click \"Copy Settings for Migration\", then paste the result below.",
                 );
             }
             ui.add(
                 egui::TextEdit::multiline(&mut state.migration_draft)
                     .desired_rows(3)
+                    .desired_width(f32::INFINITY)
                     .hint_text("Paste the copied JSON here…"),
             );
             ui.horizontal(|ui| {
-                if ui.button("Import").clicked() {
+                if kit::primary_button(ui, None, "Import").clicked() {
                     let result = crate::migration::import(settings, &state.migration_draft);
                     if result.is_ok() {
                         action.settings_changed = true;
@@ -343,41 +444,81 @@ pub fn show(
                     }
                     state.migration_result = Some(result);
                 }
-                if !state.migration_draft.is_empty() && ui.button("Clear").clicked() {
+                if !state.migration_draft.is_empty() && kit::button(ui, None, "Clear").clicked() {
                     state.migration_draft.clear();
                     state.migration_result = None;
                 }
             });
             match &state.migration_result {
                 Some(Ok(msg)) => {
-                    ui.colored_label(egui::Color32::GREEN, msg);
+                    ui.colored_label(p.ok, msg);
                 }
                 Some(Err(e)) => {
-                    ui.colored_label(egui::Color32::RED, e);
+                    ui.colored_label(p.danger, e);
                 }
                 None => {}
             }
         });
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("Servers");
-        ui.label("Add as many Channels DVR servers as you like, then pick the active one below.");
-        egui::Grid::new("servers_grid")
-            .num_columns(5)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.strong("Active");
-                ui.strong("Name");
-                ui.strong("URL");
-                ui.strong("Tailscale URL (optional)");
-                ui.strong("");
-                ui.end_row();
-
-                let mut remove_idx: Option<usize> = None;
-                for (i, server) in state.draft_servers.iter_mut().enumerate() {
-                    let is_active = settings.active_server_id.as_deref() == Some(server.id.as_str());
-                    if ui.radio(is_active, "").clicked() {
+        group(ui, "Servers");
+        help(ui, "Add as many Channels DVR servers as you like, then pick the active one.");
+        ui.add_space(4.0);
+        let mut remove_idx: Option<usize> = None;
+        for (i, server) in state.draft_servers.iter_mut().enumerate() {
+            let is_active = settings.active_server_id.as_deref() == Some(server.id.as_str());
+            let row = ui.vertical(|ui| {
+                ui.add_space(4.0);
+                let stacked = is_stacked(ui);
+                ui.horizontal(|ui| {
+                    ui.add_space(10.0);
+                    ui.label(RichText::new(icon::SERVER).size(16.0).color(if is_active {
+                        p.accent
+                    } else {
+                        p.fg_muted
+                    }));
+                    if stacked {
+                        fill_field(ui, &mut server.name);
+                    } else {
+                        let w = ((ui.available_width() - 8.0) * 0.35).clamp(100.0, 200.0);
+                        ui.add(egui::TextEdit::singleline(&mut server.name).desired_width(w));
+                        fill_field(ui, &mut server.url);
+                    }
+                });
+                if stacked {
+                    ui.horizontal(|ui| {
+                        ui.add_space(10.0);
+                        fill_field(ui, &mut server.url);
+                    });
+                }
+                ui.horizontal(|ui| {
+                    ui.add_space(if stacked { 10.0 } else { 36.0 });
+                    ui.label(RichText::new("Tailscale URL").small().color(p.fg_dim));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(if stacked { 10.0 } else { 36.0 });
+                    let mut tailscale = server.tailscale_url.clone().unwrap_or_default();
+                    if fill_field(ui, &mut tailscale).changed() {
+                        server.tailscale_url = if tailscale.trim().is_empty() { None } else { Some(tailscale) };
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(if stacked { 10.0 } else { 36.0 });
+                    if state.probe_in_flight.contains(&server.id) {
+                        kit::pill(ui, "Checking…", p.fg_muted);
+                    } else if let Some(&reachable) = state.probe_results.get(&server.id) {
+                        if reachable {
+                            kit::pill(ui, "Reachable", p.ok);
+                        } else {
+                            kit::pill(ui, "Unreachable", p.danger);
+                        }
+                    }
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.add_space(if stacked { 10.0 } else { 36.0 });
+                    if is_active {
+                        kit::pill(ui, "Active", p.accent);
+                    } else if kit::button(ui, Some(icon::CHECK), "Use this server").clicked() {
                         // Not applied directly here (unlike every other
                         // field on this screen) — switching the active
                         // server needs to reset every screen's cached
@@ -385,54 +526,32 @@ pub fn show(
                         // only `App` has a handle on.
                         action.switch_server = Some(server.id.clone());
                     }
-                    text_field(ui, &mut server.name, 160.0);
-                    text_field(ui, &mut server.url, 240.0);
-                    let mut tailscale = server.tailscale_url.clone().unwrap_or_default();
-                    if text_field(ui, &mut tailscale, 240.0).changed() {
-                        server.tailscale_url = if tailscale.trim().is_empty() { None } else { Some(tailscale) };
+                    if kit::button(ui, Some(icon::REFRESH), "Test connection").clicked() {
+                        state.probe_in_flight.insert(server.id.clone());
+                        action.probe_server = Some((server.id.clone(), normalize_server_url(&server.url)));
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("Test").clicked() {
-                            state.probe_in_flight.insert(server.id.clone());
-                            action.probe_server = Some((server.id.clone(), normalize_server_url(&server.url)));
-                        }
-                        if ui.button("Remove").clicked() {
-                            remove_idx = Some(i);
-                        }
-                    });
-                    ui.end_row();
-
-                    if state.probe_in_flight.contains(&server.id) {
-                        ui.label("");
-                        ui.label("");
-                        ui.colored_label(egui::Color32::GRAY, "Probing…");
-                        ui.label("");
-                        ui.label("");
-                        ui.end_row();
-                    } else if let Some(&reachable) = state.probe_results.get(&server.id) {
-                        ui.label("");
-                        ui.label("");
-                        if reachable {
-                            ui.colored_label(egui::Color32::GREEN, "Reachable");
-                        } else {
-                            ui.colored_label(egui::Color32::RED, "Not reachable");
-                        }
-                        ui.label("");
-                        ui.label("");
-                        ui.end_row();
+                    if kit::button(ui, Some(icon::TRASH), "Remove").clicked() {
+                        remove_idx = Some(i);
                     }
-                }
-                if let Some(i) = remove_idx {
-                    let removed = state.draft_servers.remove(i);
-                    if settings.active_server_id.as_deref() == Some(removed.id.as_str()) {
-                        settings.active_server_id = state.draft_servers.first().map(|s| s.id.clone());
-                        action.settings_changed = true;
-                    }
-                }
+                });
+                ui.add_space(4.0);
             });
+            if is_active {
+                kit::accent_bar(ui.painter(), row.response.rect);
+            }
+            rule_thin(ui);
+        }
+        if let Some(i) = remove_idx {
+            let removed = state.draft_servers.remove(i);
+            if settings.active_server_id.as_deref() == Some(removed.id.as_str()) {
+                settings.active_server_id = state.draft_servers.first().map(|s| s.id.clone());
+                action.settings_changed = true;
+            }
+        }
+        ui.add_space(4.0);
 
-        ui.horizontal(|ui| {
-            if ui.button("Add Server").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if kit::button(ui, Some(icon::PLUS), "Add server").clicked() {
                 state.draft_servers.push(ServerOption {
                     id: new_server_id(),
                     name: String::new(),
@@ -441,7 +560,7 @@ pub fn show(
                 });
                 state.servers_saved = false;
             }
-            if ui.button(if state.servers_saved { "✔ Saved" } else { "Save Servers" }).clicked() {
+            if save_button(ui, state.servers_saved, "Save servers").clicked() {
                 state.server_error = None;
                 let mut validated = Vec::new();
                 let mut err = None;
@@ -452,11 +571,11 @@ pub fn show(
                         continue;
                     }
                     if name.is_empty() || url.is_empty() {
-                        err = Some("Each server row must include both Name and URL.".to_string());
+                        err = Some("A server row is missing its name or URL. Fill in both, or clear the row, then save again.".to_string());
                         break;
                     }
                     if !is_valid_server_url(&url) {
-                        err = Some(format!("Invalid URL for \"{name}\". Include scheme and port, e.g. http://192.168.1.4:8089"));
+                        err = Some(format!("The URL for \"{name}\" is not valid. Include http:// and a port, for example http://192.168.1.4:8089."));
                         break;
                     }
                     let tailscale_url = s.tailscale_url.as_deref().map(str::trim).filter(|t| !t.is_empty()).map(|t| {
@@ -465,14 +584,14 @@ pub fn show(
                     });
                     if let Some(ts) = &tailscale_url {
                         if !is_valid_server_url(ts) {
-                            err = Some(format!("Invalid Tailscale URL for \"{name}\"."));
+                            err = Some(format!("The Tailscale URL for \"{name}\" is not valid. Include http:// and a port, then save again."));
                             break;
                         }
                     }
                     validated.push(ServerOption { id: s.id.clone(), name: name.to_string(), url, tailscale_url });
                 }
                 if err.is_none() && validated.is_empty() {
-                    err = Some("Add at least one server with Name and URL.".to_string());
+                    err = Some("No servers to save. Add one with a name and URL, then save again.".to_string());
                 }
                 match err {
                     Some(e) => state.server_error = Some(e),
@@ -491,99 +610,78 @@ pub fn show(
             }
         });
         if let Some(err) = &state.server_error {
-            ui.colored_label(egui::Color32::RED, err);
+            ui.colored_label(p.danger, err);
         }
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("Diagnostics");
+        group(ui, "Diagnostics");
         if ui
-            .checkbox(&mut settings.diagnostics_enabled, "Enable diagnostics tools in player (Stats/Copy Report)")
+            .checkbox(&mut settings.diagnostics_enabled, "Enable diagnostics tools in the player (stats, copy report)")
             .changed()
         {
             action.settings_changed = true;
         }
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("Player Keybindings & Skip Intervals");
-        ui.label("Key names like ArrowRight, l, Shift+ArrowLeft, Space, Escape. Separate multiple keys with commas.");
-        egui::Grid::new("keybindings_grid")
-            .num_columns(3)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.strong("Action");
-                ui.strong("Key(s)");
-                ui.strong("Skip (s)");
-                ui.end_row();
-
-                ui.label("Skip Forward");
-                text_field(ui, &mut state.kb_text.skip_forward, 240.0);
-                ui.add(egui::DragValue::new(&mut state.skip_draft.skip_forward).range(1..=600));
-                ui.end_row();
-
-                ui.label("Skip Back");
-                text_field(ui, &mut state.kb_text.skip_back, 240.0);
-                ui.add(egui::DragValue::new(&mut state.skip_draft.skip_back).range(1..=600));
-                ui.end_row();
-
-                ui.label("Fast Forward");
-                text_field(ui, &mut state.kb_text.fast_forward, 240.0);
-                ui.add(egui::DragValue::new(&mut state.skip_draft.fast_forward).range(1..=600));
-                ui.end_row();
-
-                ui.label("Fast Reverse");
-                text_field(ui, &mut state.kb_text.fast_reverse, 240.0);
-                ui.add(egui::DragValue::new(&mut state.skip_draft.fast_reverse).range(1..=600));
-                ui.end_row();
-
-                ui.label("Play / Pause");
-                text_field(ui, &mut state.kb_text.play_pause, 240.0);
-                ui.label("");
-                ui.end_row();
-
-                ui.label("Close Player");
-                text_field(ui, &mut state.kb_text.close, 240.0);
-                ui.label("");
-                ui.end_row();
-            });
-        if ui.button(if state.player_saved { "✔ Saved" } else { "Save Player Settings" }).clicked() {
+        group(ui, "Player keys and skip intervals");
+        help(ui, "Key names like ArrowRight, l, Shift+ArrowLeft, Space, Escape. Separate multiple keys with commas.");
+        {
+            let kb = &mut state.kb_text;
+            let sk = &mut state.skip_draft;
+            let kb_row = |ui: &mut egui::Ui,
+                              label: &str,
+                              keys: &mut String,
+                              skip: Option<&mut u32>| {
+                form_row(ui, label, |ui| {
+                    ui.vertical(|ui| {
+                        key_field(ui, keys);
+                        if let Some(v) = skip {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Skip (s)").small().color(p.fg_dim));
+                                ui.add(egui::DragValue::new(v).range(1..=600));
+                            });
+                        }
+                    });
+                });
+                ui.add_space(4.0);
+            };
+            kb_row(ui, "Skip forward", &mut kb.skip_forward, Some(&mut sk.skip_forward));
+            kb_row(ui, "Skip back", &mut kb.skip_back, Some(&mut sk.skip_back));
+            kb_row(ui, "Fast forward", &mut kb.fast_forward, Some(&mut sk.fast_forward));
+            kb_row(ui, "Fast reverse", &mut kb.fast_reverse, Some(&mut sk.fast_reverse));
+            kb_row(ui, "Play or pause", &mut kb.play_pause, None);
+            kb_row(ui, "Close player", &mut kb.close, None);
+        }
+        if save_button(ui, state.player_saved, "Save player settings").clicked() {
             settings.keybindings = state.kb_text.to_config();
             settings.skip_intervals = state.skip_draft;
             action.settings_changed = true;
             state.player_saved = true;
         }
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("Captions");
+        group(ui, "Captions");
         let style = &mut settings.caption_style;
         let before = *style;
-        egui::Grid::new("caption_style_grid")
-            .num_columns(2)
-            .spacing([8.0, 6.0])
-            .show(ui, |ui| {
-                ui.label("Size");
-                ui.add(egui::Slider::new(&mut style.size_pct, 40..=200).suffix("%"));
-                ui.end_row();
-                ui.label("Text color");
-                egui::color_picker::color_edit_button_srgb(ui, &mut style.color);
-                ui.end_row();
-                ui.label("Background");
-                ui.add(egui::Slider::new(&mut style.background_opacity, 0..=100).suffix("%"))
-                    .on_hover_text("Opacity of a box behind the text. 0% shows outlined text with no box.");
-                ui.end_row();
-            });
-        if ui.button("Reset Caption Style").clicked() {
+        form_row(ui, "Size", |ui| {
+            ui.add(egui::Slider::new(&mut style.size_pct, 40..=200).suffix("%"));
+        });
+        form_row(ui, "Text color", |ui| {
+            egui::color_picker::color_edit_button_srgb(ui, &mut style.color);
+        });
+        form_row(ui, "Background", |ui| {
+            ui.add(egui::Slider::new(&mut style.background_opacity, 0..=100).suffix("%"))
+                .on_hover_text("Opacity of a box behind the text. 0% shows outlined text with no box.");
+        });
+        if kit::button(ui, None, "Reset caption style").clicked() {
             *style = Default::default();
         }
         if *style != before {
             action.settings_changed = true;
         }
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("Live TV");
+        group(ui, "Live TV");
         if ui
             .checkbox(&mut settings.show_hidden_live_channels, "Show hidden channels")
             .changed()
@@ -591,46 +689,40 @@ pub fn show(
             action.settings_changed = true;
         }
         ui.add_space(4.0);
-        ui.label(
+        help(ui,
             "The guide grid's Movies/Sports/Drama/News/Kids filters assign each channel a genre \
              once, the first time something clearly matching airs, and never change it \
              automatically afterward — so a channel that got the wrong genre from an unusual \
              program the first time it was ever seen stays wrong until reset here.",
         );
-        if ui.button("Reset Channel Genre Assignments").clicked() {
+        if kit::button(ui, None, "Reset channel genre assignments").clicked() {
             action.reset_channel_genres = true;
         }
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("Storage");
-        ui.label(
+        group(ui, "Storage");
+        help(ui,
             "Where downloaded recordings and the live buffer are kept, and where this app's own \
              cache and log file go. Leave any of these blank for the default location beside this \
              app's own data. A changed path takes effect after restarting DVRDesk.",
         );
-        egui::Grid::new("storage_grid").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
-            ui.label("Downloads folder:");
-            text_field(ui, &mut state.download_dir_draft, 400.0);
-            ui.end_row();
-
-            ui.label("Live buffer folder:");
-            text_field(ui, &mut state.buffer_dir_draft, 400.0);
-            ui.end_row();
-
-            ui.label("Cache/log folder:");
-            text_field(ui, &mut state.cache_dir_draft, 400.0);
-            ui.end_row();
-
-            ui.label("Live buffer size cap:");
-            ui.add(egui::DragValue::new(&mut state.live_buffer_gb_draft).range(0..=500).suffix(" GB"));
-            ui.end_row();
+        form_row(ui, "Downloads folder", |ui| {
+            fill_field(ui, &mut state.download_dir_draft);
         });
-        ui.label(
+        form_row(ui, "Live buffer folder", |ui| {
+            fill_field(ui, &mut state.buffer_dir_draft);
+        });
+        form_row(ui, "Cache and log folder", |ui| {
+            fill_field(ui, &mut state.cache_dir_draft);
+        });
+        form_row(ui, "Live buffer size cap", |ui| {
+            ui.add(egui::DragValue::new(&mut state.live_buffer_gb_draft).range(0..=500).suffix(" GB"));
+        });
+        help(ui,
             "0 GB disables the live buffer entirely — live TV plays exactly as it does today, \
              with no pause/rewind.",
         );
-        if ui.button(if state.storage_saved { "✔ Saved" } else { "Save Storage Settings" }).clicked() {
+        if save_button(ui, state.storage_saved, "Save storage settings").clicked() {
             state.storage_error = None;
             let mut candidate = settings.clone();
             candidate.download_dir = state.download_dir_draft.clone();
@@ -646,7 +738,7 @@ pub fn show(
             let mut err = None;
             for (label, path) in &checks {
                 if let Err(e) = crate::state::settings::writable(path) {
-                    err = Some(format!("Can't write to {label} ({}): {e}", path.display()));
+                    err = Some(format!("Can't write to {label} ({}): {e}. Pick a folder you can write to.", path.display()));
                     break;
                 }
             }
@@ -660,34 +752,33 @@ pub fn show(
             }
         }
         if let Some(e) = &state.storage_error {
-            ui.colored_label(egui::Color32::RED, e);
+            ui.colored_label(p.danger, e);
         }
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("Programming History (optional)");
-        ui.label(
+        group(ui, "Programming history (optional)");
+        help(ui,
             "Points at a separately-run guide-history-service instance, which continuously \
              captures Channels DVR's guide data so the Live grid can show the previous day's \
              programming and let you jump to what was recorded — the DVR's own guide API never \
              keeps anything once it airs. Leave this blank if you haven't set one up; the guide \
              works exactly as it does today either way.",
         );
-        ui.horizontal(|ui| {
-            ui.label("Service URL:");
-            ui.text_edit_singleline(&mut state.history_url_draft);
-            if ui.button("Test").clicked() {
+        form_row(ui, "Service URL", |ui| {
+            fill_field(ui, &mut state.history_url_draft);
+        });
+        ui.horizontal_wrapped(|ui| {
+            if kit::button(ui, Some(icon::REFRESH), "Test").clicked() {
                 state.history_probe_in_flight = true;
                 state.history_probe_result = None;
                 action.probe_history_service = Some(normalize_server_url(&state.history_url_draft));
             }
-            if ui
-                .button(if settings.history_service_url.as_deref() == Some(state.history_url_draft.trim()) {
-                    "✔ Saved"
-                } else {
-                    "Save"
-                })
-                .clicked()
+            if save_button(
+                ui,
+                settings.history_service_url.as_deref() == Some(state.history_url_draft.trim()),
+                "Save",
+            )
+            .clicked()
             {
                 let trimmed = state.history_url_draft.trim();
                 settings.history_service_url =
@@ -696,114 +787,91 @@ pub fn show(
             }
         });
         if state.history_probe_in_flight {
-            ui.colored_label(egui::Color32::GRAY, "Probing…");
+            ui.colored_label(p.fg_muted, "Checking…");
         } else if let Some(result) = &state.history_probe_result {
             match result {
                 Ok(()) => {
-                    ui.colored_label(egui::Color32::GREEN, "Reachable");
+                    ui.colored_label(p.ok, "Reachable");
                 }
                 Err(e) => {
-                    ui.colored_label(egui::Color32::RED, format!("Not reachable: {e}"));
+                    ui.colored_label(p.danger, format!("Unreachable: {e}. Check the URL and that the service is running."));
                 }
             }
         }
         ui.add_space(8.0);
-        ui.separator();
 
         this_pc_history_ui(ui, state, settings, deploys, &mut action);
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("Deploy & Manage Instances (optional)");
-        ui.label(
-            "Create → Test → Deploy → Test a guide-history-service instance, either on this \
-             machine or a remote Linux host over SSH (key-based auth only — no password field; \
+        group(ui, "Deploy and manage instances (optional)");
+        help(ui,
+            "Create, test, deploy and test a guide-history-service instance, either on this \
+             machine or a remote Linux host over SSH (key-based auth only (no password field); \
              relies on ssh-agent or a key file you point at below). Installs the copy of the \
              service that comes with DVRDesk; a remote host must have the same CPU \
-             architecture as this PC. For the usual setup, use Install on This PC above.",
+             architecture as this PC. For the usual setup, use Install on this PC above.",
         );
         let mut remove_idx: Option<usize> = None;
         for (i, target) in state.draft_deploy_targets.iter_mut().enumerate() {
             ui.group(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label("Name:");
-                    ui.text_edit_singleline(&mut target.name);
+                form_row(ui, "Name", |ui| {
+                    fill_field(ui, &mut target.name);
+                });
+                ui.horizontal_wrapped(|ui| {
                     ui.selectable_value(&mut target.kind, DeployKind::Local, "Local (this machine)");
                     ui.selectable_value(&mut target.kind, DeployKind::Remote, "Remote (SSH)");
-                    if ui.button("Remove Row").clicked() {
+                    if kit::button(ui, Some(icon::TRASH), "Remove row").clicked() {
                         remove_idx = Some(i);
                     }
                 });
                 if target.kind == DeployKind::Remote {
-                    egui::Grid::new(("deploy_ssh_grid", i))
-                        .num_columns(2)
-                        .spacing([8.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.label("SSH host:");
-                            ui.text_edit_singleline(&mut target.ssh_host);
-                            ui.end_row();
-
-                            ui.label("SSH port:");
-                            ui.add(egui::DragValue::new(&mut target.ssh_port).range(1..=65535));
-                            ui.end_row();
-
-                            ui.label("SSH user:");
-                            ui.text_edit_singleline(&mut target.ssh_user);
-                            ui.end_row();
-
-                            ui.label("SSH key (blank = agent/default identity):");
-                            ui.text_edit_singleline(&mut target.ssh_key_path);
-                            ui.end_row();
-
-                            ui.label("Remote install dir:");
-                            ui.text_edit_singleline(&mut target.remote_install_dir);
-                            ui.end_row();
-                        });
+                    form_row(ui, "SSH host", |ui| {
+                        fill_field(ui, &mut target.ssh_host);
+                    });
+                    form_row(ui, "SSH port", |ui| {
+                        ui.add(egui::DragValue::new(&mut target.ssh_port).range(1..=65535));
+                    });
+                    form_row(ui, "SSH user", |ui| {
+                        fill_field(ui, &mut target.ssh_user);
+                    });
+                    form_row(ui, "SSH key (blank uses the agent or default identity)", |ui| {
+                        fill_field(ui, &mut target.ssh_key_path);
+                    });
+                    form_row(ui, "Remote install dir", |ui| {
+                        fill_field(ui, &mut target.remote_install_dir);
+                    });
                 }
-                egui::CollapsingHeader::new("Advanced (service configuration)")
+                egui::CollapsingHeader::new("Advanced service configuration")
                     .id_salt(("deploy_advanced", i))
                     .show(ui, |ui| {
-                        egui::Grid::new(("deploy_advanced_grid", i))
-                            .num_columns(2)
-                            .spacing([8.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.label("DVR server URL for this instance:");
-                                ui.text_edit_singleline(&mut target.dvr_server_url);
-                                ui.end_row();
-
-                                ui.label("Poll interval (s):");
-                                ui.add(egui::DragValue::new(&mut target.poll_secs).range(60..=86_400));
-                                ui.end_row();
-
-                                ui.label("Retention (s):");
-                                ui.add(
-                                    egui::DragValue::new(&mut target.retention_secs).range(3_600..=2_592_000),
-                                );
-                                ui.end_row();
-
-                                ui.label("Fetch window (s):");
-                                ui.add(
-                                    egui::DragValue::new(&mut target.fetch_window_secs).range(600..=86_400),
-                                );
-                                ui.end_row();
-
-                                ui.label("Listen port:");
-                                ui.add(egui::DragValue::new(&mut target.listen_port).range(1..=65535));
-                                ui.end_row();
-                            });
+                        form_row(ui, "DVR server URL for this instance", |ui| {
+                            fill_field(ui, &mut target.dvr_server_url);
+                        });
+                        form_row(ui, "Poll interval (s)", |ui| {
+                            ui.add(egui::DragValue::new(&mut target.poll_secs).range(60..=86_400));
+                        });
+                        form_row(ui, "Retention (s)", |ui| {
+                            ui.add(egui::DragValue::new(&mut target.retention_secs).range(3_600..=2_592_000));
+                        });
+                        form_row(ui, "Fetch window (s)", |ui| {
+                            ui.add(egui::DragValue::new(&mut target.fetch_window_secs).range(600..=86_400));
+                        });
+                        form_row(ui, "Listen port", |ui| {
+                            ui.add(egui::DragValue::new(&mut target.listen_port).range(1..=65535));
+                        });
                     });
 
-                ui.horizontal(|ui| {
-                    if ui.button("Test Connection").clicked() {
+                ui.horizontal_wrapped(|ui| {
+                    if kit::button(ui, Some(icon::REFRESH), "Test connection").clicked() {
                         action.test_deploy_target = Some((target.id.clone(), target.clone()));
                     }
-                    if ui.button("Deploy").clicked() {
+                    if kit::primary_button(ui, None, "Deploy").clicked() {
                         action.run_deploy_target = Some((target.id.clone(), target.clone()));
                     }
-                    if ui.button("Check Status").clicked() {
+                    if kit::button(ui, None, "Check status").clicked() {
                         action.check_deploy_status = Some((target.id.clone(), target.clone()));
                     }
-                    if ui.button("Remove (uninstall)").clicked() {
+                    if kit::button(ui, Some(icon::TRASH), "Remove (uninstall)").clicked() {
                         action.remove_deploy_target = Some((target.id.clone(), target.clone()));
                     }
                 });
@@ -811,33 +879,33 @@ pub fn show(
                 match deploys.status(&target.id) {
                     None => {}
                     Some(DeployStatus::TestingConnection) => {
-                        ui.colored_label(egui::Color32::GRAY, "Testing connection…");
+                        ui.colored_label(p.fg_muted, "Testing connection…");
                     }
                     Some(DeployStatus::ConnectionOk { remote_arch }) => {
                         ui.colored_label(
-                            egui::Color32::GREEN,
+                            p.ok,
                             format!("Reachable ({remote_arch}) — ready to deploy."),
                         );
                     }
                     Some(DeployStatus::ConnectionFailed(e)) => {
-                        ui.colored_label(egui::Color32::RED, format!("Connection failed: {e}"));
+                        ui.colored_label(p.danger, format!("Connection failed: {e}. Check the host, port and SSH key."));
                     }
                     Some(DeployStatus::Transferring) => {
-                        ui.colored_label(egui::Color32::GRAY, "Transferring binary…");
+                        ui.colored_label(p.fg_muted, "Transferring binary…");
                     }
                     Some(DeployStatus::Installing) => {
-                        ui.colored_label(egui::Color32::GRAY, "Installing service…");
+                        ui.colored_label(p.fg_muted, "Installing service…");
                     }
                     Some(DeployStatus::HealthChecking) => {
-                        ui.colored_label(egui::Color32::GRAY, "Checking service health…");
+                        ui.colored_label(p.fg_muted, "Checking service health…");
                     }
                     Some(DeployStatus::Running { programs_cached, warning }) => {
                         ui.colored_label(
-                            egui::Color32::GREEN,
+                            p.ok,
                             format!("Running — {programs_cached} programs cached."),
                         );
                         if let Some(w) = &warning {
-                            ui.colored_label(egui::Color32::from_rgb(224, 123, 0), w);
+                            ui.colored_label(p.warn, w);
                         }
                         let url = match target.kind {
                             DeployKind::Local => format!("http://127.0.0.1:{}", target.listen_port),
@@ -845,20 +913,20 @@ pub fn show(
                                 format!("http://{}:{}", target.ssh_host, target.listen_port)
                             }
                         };
-                        if ui.button("Use as Programming History source").clicked() {
+                        if kit::button(ui, None, "Use as programming history source").clicked() {
                             state.history_url_draft = url.clone();
                             settings.history_service_url = Some(url);
                             action.settings_changed = true;
                         }
                     }
                     Some(DeployStatus::Failed(e)) => {
-                        ui.colored_label(egui::Color32::RED, format!("Failed: {e}"));
+                        ui.colored_label(p.danger, format!("Failed: {e}"));
                     }
                     Some(DeployStatus::Removing) => {
-                        ui.colored_label(egui::Color32::GRAY, "Removing…");
+                        ui.colored_label(p.fg_muted, "Removing…");
                     }
                     Some(DeployStatus::Removed) => {
-                        ui.colored_label(egui::Color32::GRAY, "Removed.");
+                        ui.colored_label(p.fg_muted, "Removed.");
                     }
                 }
             });
@@ -868,8 +936,8 @@ pub fn show(
             state.deploy_targets_saved = false;
         }
 
-        ui.horizontal(|ui| {
-            if ui.button("Add Target").clicked() {
+        ui.horizontal_wrapped(|ui| {
+            if kit::button(ui, Some(icon::PLUS), "Add target").clicked() {
                 let default_url = settings
                     .servers
                     .iter()
@@ -881,22 +949,20 @@ pub fn show(
                     .push(DeployTarget::new_local(new_deploy_id(), default_url));
                 state.deploy_targets_saved = false;
             }
-            if ui
-                .button(if state.deploy_targets_saved { "✔ Saved" } else { "Save Targets" })
-                .clicked()
+            if save_button(ui, state.deploy_targets_saved, "Save targets").clicked()
             {
                 state.deploy_error = None;
                 let mut err = None;
                 for t in &state.draft_deploy_targets {
                     if t.name.trim().is_empty() {
-                        err = Some("Every target needs a Name.".to_string());
+                        err = Some("A target has no name. Give every target a name, then save again.".to_string());
                         break;
                     }
                     if t.kind == DeployKind::Remote
                         && (t.ssh_host.trim().is_empty() || t.ssh_user.trim().is_empty())
                     {
                         err = Some(format!(
-                            "\"{}\" is Remote but is missing SSH host and/or user.",
+                            "\"{}\" is a remote target but has no SSH host or user. Fill them in, then save again.",
                             t.name
                         ));
                         break;
@@ -913,12 +979,11 @@ pub fn show(
             }
         });
         if let Some(e) = &state.deploy_error {
-            ui.colored_label(egui::Color32::RED, e);
+            ui.colored_label(p.danger, e);
         }
         ui.add_space(8.0);
-        ui.separator();
 
-        ui.heading("About");
+        group(ui, "About");
         ui.label(format!("DVRDesk (native) v{}", env!("CARGO_PKG_VERSION")));
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -946,18 +1011,19 @@ fn this_pc_history_ui(
     deploys: &Deploys,
     action: &mut SettingsAction,
 ) {
+    let p = palette();
     ui.add_space(6.0);
-    ui.label(egui::RichText::new("Run the history service on this PC").strong());
-    ui.label(
+    kit::section(ui, "Run the history service on this PC");
+    help(ui,
         "Install it on the PC that runs Channels DVR, or another PC that stays on. It starts \
          with the PC, even when nobody is signed in. DVRDesk on your other PCs finds it \
          automatically when it runs on the Channels DVR computer.",
     );
     if cfg!(windows) {
         ui.label(
-            egui::RichText::new("Windows will ask for administrator permission.")
+            RichText::new("Windows will ask for administrator permission.")
                 .small()
-                .weak(),
+                .color(palette().fg_dim),
         );
     }
 
@@ -981,10 +1047,10 @@ fn this_pc_history_ui(
         )
     );
 
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         let install = ui.add_enabled(
             target.is_some() && !busy,
-            egui::Button::new("Install on This PC"),
+            egui::Button::new(format!("{}  Install on this PC", icon::DOWNLOAD)),
         );
         if install.clicked() {
             if let Some(t) = &target {
@@ -1004,7 +1070,7 @@ fn this_pc_history_ui(
             }
         }
         if ui
-            .add_enabled(target.is_some() && !busy, egui::Button::new("Uninstall"))
+            .add_enabled(target.is_some() && !busy, egui::Button::new(format!("{}  Uninstall", icon::TRASH)))
             .clicked()
         {
             if let Some(t) = &target {
@@ -1016,26 +1082,26 @@ fn this_pc_history_ui(
     match status {
         None => {}
         Some(DeployStatus::TestingConnection) => {
-            ui.colored_label(egui::Color32::GRAY, "Checking…");
+            ui.colored_label(p.fg_muted, "Checking…");
         }
         Some(DeployStatus::ConnectionOk { .. }) => {}
         Some(DeployStatus::ConnectionFailed(e)) | Some(DeployStatus::Failed(e)) => {
             state.this_pc_install_pending = false;
-            ui.colored_label(egui::Color32::RED, e);
+            ui.colored_label(p.danger, e);
         }
         Some(DeployStatus::Transferring) | Some(DeployStatus::Installing) => {
-            ui.colored_label(egui::Color32::GRAY, "Installing…");
+            ui.colored_label(p.fg_muted, "Installing…");
         }
         Some(DeployStatus::HealthChecking) => {
-            ui.colored_label(egui::Color32::GRAY, "Starting…");
+            ui.colored_label(p.fg_muted, "Starting…");
         }
         Some(DeployStatus::Running { programs_cached, warning }) => {
             ui.colored_label(
-                egui::Color32::GREEN,
+                p.ok,
                 format!("Running on this PC — {programs_cached} programs recorded so far."),
             );
             if let Some(w) = warning {
-                ui.colored_label(egui::Color32::from_rgb(224, 123, 0), w);
+                ui.colored_label(p.warn, w);
             }
             if state.this_pc_install_pending {
                 state.this_pc_install_pending = false;
@@ -1048,10 +1114,10 @@ fn this_pc_history_ui(
             }
         }
         Some(DeployStatus::Removing) => {
-            ui.colored_label(egui::Color32::GRAY, "Uninstalling…");
+            ui.colored_label(p.fg_muted, "Uninstalling…");
         }
         Some(DeployStatus::Removed) => {
-            ui.colored_label(egui::Color32::GRAY, "Uninstalled from this PC.");
+            ui.colored_label(p.fg_muted, "Uninstalled from this PC.");
             if settings
                 .history_service_url
                 .as_deref()

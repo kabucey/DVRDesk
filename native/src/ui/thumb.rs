@@ -32,7 +32,7 @@ pub fn show(ui: &mut egui::Ui, server_url: &str, raw: Option<&str>, size: egui::
     ui.add(
         egui::Image::new(url)
             .fit_to_exact_size(size)
-            .rounding(4.0)
+            .rounding(crate::theme::small_radius())
             .show_loading_spinner(true),
     );
 }
@@ -60,7 +60,7 @@ pub fn show_max_width(ui: &mut egui::Ui, server_url: &str, raw: Option<&str>, ma
         egui::Image::new(url)
             .fit_to_original_size(1.0)
             .max_width(max_width)
-            .rounding(8.0)
+            .rounding(crate::theme::palette().radius)
             .show_loading_spinner(true),
     );
 }

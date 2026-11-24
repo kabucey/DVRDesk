@@ -17,6 +17,24 @@ use crate::ui;
 /// enough not to hammer the server every frame.
 const RECENT_POLL_INTERVAL: Duration = Duration::from_secs(120);
 
+const SIDEBAR_ROW_HEIGHT: f32 = 36.0;
+const SIDEBAR_ROW_PAD: f32 = 10.0;
+const SIDEBAR_GLYPH_SIZE: f32 = 18.0;
+const SIDEBAR_GLYPH_GAP: f32 = 10.0;
+const SIDEBAR_COLLAPSED_WIDTH: f32 = 52.0;
+/// Display labels, for sizing the expanded sidebar.
+const NAV_LABELS: [&str; 9] = [
+    "Recent",
+    "Live",
+    "TV shows",
+    "Movies",
+    "Videos",
+    "Collections",
+    "Downloads",
+    "Search",
+    "Settings",
+];
+
 pub struct App {
     settings: AppSettings,
     settings_ui: ui::settings::SettingsState,
@@ -99,6 +117,8 @@ pub struct App {
     /// so each is probed once per session.
     history_discovery_tried: std::collections::HashSet<String>,
     mpv_needed: ui::mpv_needed::MpvNeededState,
+    /// The `?` keyboard shortcuts overlay.
+    show_shortcuts: bool,
 
     /// Set when navigating to a recording from a past guide slot whose
     /// series has an active pass — shown as a small dismissible banner
@@ -135,17 +155,9 @@ impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
 
-        // A real palette (ported from the old Tauri/React app's own
-        // `themes.css`) in place of egui's stock gray/blue defaults — set
-        // once here, not every frame; `ctx.set_theme()` (called per-frame
-        // in `update()`) only *selects* between these two, it doesn't reset
-        // them.
-        cc.egui_ctx
-            .style_mut_of(egui::Theme::Dark, |s| s.visuals = theme::dark_visuals());
-        cc.egui_ctx
-            .style_mut_of(egui::Theme::Light, |s| s.visuals = theme::light_visuals());
-
         let settings = AppSettings::load();
+        // Palette, fonts and style (live Omarchy theme or built-in fallback).
+        theme::install(&cc.egui_ctx, settings.theme);
         let settings_ui = ui::settings::SettingsState::new(&settings);
 
         let player = match cc.get_proc_address {
@@ -241,6 +253,7 @@ impl App {
             show_stats: false,
             applied_caption_style: None,
             history_discovery_tried: std::collections::HashSet::new(),
+            show_shortcuts: false,
             mpv_needed: ui::mpv_needed::MpvNeededState {
                 // Shown straight away when libmpv couldn't be loaded.
                 open: player_failed,
@@ -639,12 +652,23 @@ impl App {
             return;
         };
         let mut open = true;
+        // A modal for the keyboard: list keys underneath stay put while it's
+        // open, and Esc closes it. Sized to fit tiled windows down to ~400pt.
+        ui::nav::set_modal_open(ctx, true);
+        if !ctx.wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            open = false;
+        }
+        let screen = ctx.screen_rect().size();
+        let max = egui::vec2((screen.x - 32.0).max(200.0), (screen.y - 32.0).max(160.0));
         egui::Window::new(&dialog.title)
             .id(egui::Id::new("file_info_dialog"))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)
-            .default_size([720.0, 520.0])
+            .default_size([720.0_f32.min(max.x), 520.0_f32.min(max.y)])
+            .max_size(max)
             .show(ctx, |ui| match &dialog.body {
                 None => {
                     ui.horizontal(|ui| {
@@ -1874,49 +1898,310 @@ impl App {
         });
     }
 
-    /// Icon-only when the sidebar is collapsed (icon plus a hover tooltip
-    /// carrying the label, so the item stays identifiable without
-    /// permanently spending width on text); icon and label side by side
-    /// when expanded.
+    /// The sidebar is an icon rail when the user collapsed it, and always
+    /// outside the Wide class. The saved preference is never overwritten by
+    /// the width class.
+    fn sidebar_collapsed_now(&self, ctx: &egui::Context) -> bool {
+        self.settings.sidebar_collapsed || ui::layout::width_class(ctx) != ui::layout::WidthClass::Wide
+    }
+
+    fn toggle_sidebar_preference(&mut self) {
+        self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
+        if let Err(e) = self.settings.save() {
+            eprintln!("settings: failed to save: {e}");
+        }
+    }
+
+    /// Screens in sidebar order, for the `1`..`8` keys.
+    fn screen_for_index(index: usize) -> Option<Screen> {
+        Some(match index {
+            0 => Screen::Recent,
+            1 => Screen::Live,
+            2 => Screen::tv_shows(),
+            3 => Screen::movies(),
+            4 => Screen::library(),
+            5 => Screen::collections(),
+            6 => Screen::Downloads,
+            7 => Screen::Search,
+            _ => return None,
+        })
+    }
+
+    /// Applies the shell-level keys (see `ui::nav`). Returns true when `?`
+    /// should toggle the shortcuts overlay.
+    fn handle_global_keys(&mut self, ctx: &egui::Context) -> bool {
+        use ui::nav::GlobalKey;
+        let mut toggle_help = false;
+        match ui::nav::global_keys(ctx) {
+            Some(GlobalKey::Goto(i)) => {
+                if let Some(screen) = Self::screen_for_index(i) {
+                    self.screen = screen;
+                }
+            }
+            Some(GlobalKey::Settings) => self.screen = Screen::Settings,
+            Some(GlobalKey::Search) => {
+                // Live has its own guide search; everything else goes to the
+                // Search screen.
+                if !matches!(self.screen, Screen::Live | Screen::Search) {
+                    self.screen = Screen::Search;
+                }
+                ui::nav::request_search_focus(ctx);
+            }
+            Some(GlobalKey::ToggleSidebar) => {
+                if ui::layout::width_class(ctx) == ui::layout::WidthClass::Wide {
+                    self.toggle_sidebar_preference();
+                }
+            }
+            Some(GlobalKey::Help) => toggle_help = true,
+            None => {}
+        }
+        // `?` also works over the player and while the overlay is open
+        // (where `global_keys` is gated off).
+        if !toggle_help && (self.show_shortcuts || self.player_open()) {
+            toggle_help = ctx.input_mut(|i| {
+                let pos = i
+                    .events
+                    .iter()
+                    .position(|e| matches!(e, egui::Event::Text(t) if t == "?"));
+                pos.map(|p| i.events.remove(p)).is_some()
+            });
+        }
+        toggle_help
+    }
+
+    /// True while the player overlay covers the main window (not when it is
+    /// popped out into its own PIP window).
+    fn player_open(&self) -> bool {
+        self.now_playing.is_some() && self.player.is_ok() && !self.player_pip
+    }
+
+    /// One sidebar row: Nerd Font glyph plus label, 36px tall, full panel
+    /// width. Collapsed shows the glyph only, centered, with the label as a
+    /// tooltip. The active row gets the selection fill, the accent bar on its
+    /// leading edge and accent-colored glyph/text; hover gets `raised`.
     ///
-    /// The icon is a real color image (`assets/icons/*.png`, pre-rendered
-    /// from the same emoji the old app displays, via the system's actual
-    /// `NotoColorEmoji.ttf` — see the plan doc for why: egui's own text
-    /// renderer has no color-glyph support at all, confirmed by reading
-    /// `epaint`'s source, so a plain-text icon can never be more than
-    /// monochrome no matter which character or font is used). `Button`'s
-    /// own `.selected()` gives the same highlight `selectable_label` did,
-    /// now for an image+text button instead of a pure-text one.
+    /// `key` is what `Screen::nav_label()` reports for the active-row match;
+    /// `label` is the sentence-case text shown.
+    ///
+    /// The row is painted by hand rather than with `egui::Button` so its text
+    /// is laid out as a single truncated row (never wrapped): a wrapping
+    /// label reports a larger wanted width than it was given, which is the
+    /// panel-width feedback loop described at the `SidePanel` in `update`.
     fn nav_button(
         &mut self,
         ui: &mut egui::Ui,
-        icon: egui::ImageSource<'static>,
+        glyph: &str,
+        key: &'static str,
         label: &'static str,
         target: Screen,
     ) {
-        let selected = self.screen.nav_label() == label;
-        let image = egui::Image::new(icon).fit_to_exact_size(egui::vec2(24.0, 24.0));
-
-        let button = if self.settings.sidebar_collapsed {
-            egui::Button::image(image)
-        } else {
-            // `RichText::size` only overrides the size — color is left to
-            // `Button`'s own selected/hover painting, same as before.
-            egui::Button::image_and_text(image, egui::RichText::new(label).size(15.0))
+        let p = theme::palette();
+        let collapsed = self.sidebar_collapsed_now(ui.ctx());
+        let selected = self.screen.nav_label() == key;
+        let (rect, resp) = ui.allocate_exact_size(
+            egui::vec2(ui.available_width(), SIDEBAR_ROW_HEIGHT),
+            egui::Sense::click(),
+        );
+        resp.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label)
+        });
+        if ui.is_rect_visible(rect) {
+            let painter = ui.painter();
+            let r = theme::small_radius();
+            if selected {
+                painter.rect_filled(rect, r, p.selection);
+                ui::kit::accent_bar(painter, rect);
+            } else if resp.hovered() || resp.has_focus() {
+                painter.rect_filled(rect, r, p.raised);
+            }
+            if resp.has_focus() {
+                painter.rect_stroke(rect, r, egui::Stroke::new(1.0_f32, p.accent));
+            }
+            let color = if selected { p.accent } else { p.fg };
+            let glyph_font = egui::FontId::proportional(SIDEBAR_GLYPH_SIZE);
+            if collapsed {
+                painter.text(
+                    rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    glyph_font,
+                    color,
+                );
+            } else {
+                let glyph_x = rect.left() + SIDEBAR_ROW_PAD + SIDEBAR_GLYPH_SIZE * 0.5;
+                painter.text(
+                    egui::pos2(glyph_x, rect.center().y),
+                    egui::Align2::CENTER_CENTER,
+                    glyph,
+                    glyph_font,
+                    color,
+                );
+                let text_x = rect.left() + SIDEBAR_ROW_PAD + SIDEBAR_GLYPH_SIZE + SIDEBAR_GLYPH_GAP;
+                let mut job = egui::text::LayoutJob::simple_singleline(
+                    label.to_string(),
+                    egui::TextStyle::Body.resolve(ui.style()),
+                    color,
+                );
+                job.wrap = egui::text::TextWrapping {
+                    max_width: (rect.right() - SIDEBAR_ROW_PAD - text_x).max(0.0),
+                    max_rows: 1,
+                    break_anywhere: true,
+                    overflow_character: Some('…'),
+                };
+                let galley = painter.layout_job(job);
+                painter.galley(
+                    egui::pos2(text_x, rect.center().y - galley.size().y * 0.5),
+                    galley,
+                    color,
+                );
+            }
         }
-        .selected(selected)
-        .frame(false);
-
-        let resp = ui.add(button);
-        let resp = if self.settings.sidebar_collapsed {
-            resp.on_hover_text(label)
-        } else {
-            resp
-        };
+        let resp = if collapsed { resp.on_hover_text(label) } else { resp };
         if resp.clicked() {
             self.screen = target;
             resp.request_focus();
         }
+    }
+
+    /// Width the expanded sidebar needs: the widest label plus glyph and
+    /// padding, computed from the font (not from last frame's panel width)
+    /// so it can't feed back on itself.
+    fn sidebar_expanded_width(ctx: &egui::Context) -> f32 {
+        let font = egui::FontId::proportional(13.0);
+        let widest = ctx.fonts(|f| {
+            NAV_LABELS
+                .iter()
+                .map(|l| {
+                    f.layout_no_wrap(l.to_string(), font.clone(), egui::Color32::WHITE)
+                        .size()
+                        .x
+                })
+                .fold(0.0_f32, f32::max)
+        });
+        let row = SIDEBAR_ROW_PAD * 2.0 + SIDEBAR_GLYPH_SIZE + SIDEBAR_GLYPH_GAP + widest;
+        // Panel inner margin (8 each side) plus the 1px border.
+        (row + 17.0).max(176.0)
+    }
+
+    /// `toggle` (from `handle_global_keys`, the `?` key) shows or hides a
+    /// centered list of the keyboard shortcuts; Esc closes it. egui 0.29 has
+    /// no `egui::Modal`, so this is a dimmed full-screen `Area` plus a panel
+    /// `Area` on top. The panel is capped to the window (width - 32,
+    /// height - 32) and scrolls, so it fits Compact windows.
+    fn shortcuts_overlay(&mut self, ctx: &egui::Context, toggle: bool) {
+        if toggle {
+            self.show_shortcuts = !self.show_shortcuts;
+        } else if self.show_shortcuts
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.show_shortcuts = false;
+        }
+        if !self.show_shortcuts {
+            return;
+        }
+
+        let p = theme::palette();
+        let screen = ctx.screen_rect();
+        let backdrop = egui::Area::new(egui::Id::new("shortcuts_backdrop"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(screen.min)
+            .show(ctx, |ui| {
+                let resp = ui.allocate_response(screen.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(screen, 0.0, egui::Color32::from_black_alpha(150));
+                resp
+            });
+        if backdrop.inner.clicked() {
+            self.show_shortcuts = false;
+        }
+
+        let kb = self.settings.keybindings.clone();
+        let skip = self.settings.skip_intervals;
+        let s = |v: &[&str]| -> Vec<String> { v.iter().map(|k| k.to_string()).collect() };
+        let bound = |v: &[String]| -> Vec<String> { v.iter().map(|b| key_display(b)).collect() };
+        type Rows = Vec<(String, Vec<String>)>;
+        let anywhere: Rows = vec![
+            ("Recent, Live, TV shows, Movies, Videos, Collections, Downloads, Search".into(), s(&["1", "-", "8"])),
+            ("Settings".into(), s(&[","])),
+            ("Search".into(), s(&["/"])),
+            ("Collapse or expand the sidebar (wide windows)".into(), s(&["["])),
+            ("Show or hide this list".into(), s(&["?"])),
+            ("Move between controls".into(), s(&["Tab", "Shift + Tab"])),
+            ("Press the focused control".into(), s(&["Enter", "Space"])),
+        ];
+        let lists: Rows = vec![
+            ("Move the cursor".into(), s(&["j", "k", "↓", "↑"])),
+            ("First or last".into(), s(&["g", "G", "Home", "End"])),
+            ("Move a page".into(), s(&["PgUp", "PgDn"])),
+            ("Open: focus the details".into(), s(&["Enter", "l", "→"])),
+            ("Back: focus the list".into(), s(&["Esc", "h", "←", "Backspace"])),
+            ("Play the item under the cursor".into(), s(&["p"])),
+            ("Toggle watched".into(), s(&["w"])),
+            ("Delete".into(), s(&["x", "Delete"])),
+        ];
+        let guide: Rows = vec![
+            ("Previous or next channel".into(), s(&["j", "k", "↑", "↓"])),
+            ("Previous or next program".into(), s(&["h", "l", "←", "→"])),
+            ("Jump to now".into(), s(&["t"])),
+            ("Previous or next day".into(), s(&["Shift + [", "Shift + ]"])),
+            ("Program details".into(), s(&["Enter"])),
+            ("Watch the channel live".into(), s(&["p"])),
+        ];
+        let player: Rows = vec![
+            ("Play or pause".into(), bound(&kb.play_pause)),
+            (format!("Skip forward {}s", skip.skip_forward), bound(&kb.skip_forward)),
+            (format!("Skip back {}s", skip.skip_back), bound(&kb.skip_back)),
+            (format!("Fast forward {}s", skip.fast_forward), bound(&kb.fast_forward)),
+            (format!("Fast reverse {}s", skip.fast_reverse), bound(&kb.fast_reverse)),
+            ("Close the player".into(), bound(&kb.close)),
+        ];
+
+        let max_w = (screen.width() - 32.0).max(120.0);
+        let margin = 20.0_f32.min(max_w / 8.0);
+        let content_w = (440.0_f32).min(max_w - margin * 2.0).max(100.0);
+        let stacked = content_w < 360.0;
+        egui::Area::new(egui::Id::new("shortcuts_panel"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(p.raised)
+                    .stroke(egui::Stroke::new(1.0_f32, p.border))
+                    .rounding(p.radius)
+                    .inner_margin(egui::Margin::same(margin))
+                    .show(ui, |ui| {
+                        ui.set_width(content_w);
+                        ui.label(
+                            egui::RichText::new("Keyboard shortcuts")
+                                .font(theme::bold(16.0))
+                                .color(p.fg),
+                        );
+                        egui::ScrollArea::vertical()
+                            .id_salt("shortcuts_scroll")
+                            .auto_shrink([false, true])
+                            .max_height((screen.height() - 32.0 - margin * 2.0 - 56.0).max(80.0))
+                            .show(ui, |ui| {
+                                for (i, (title, rows)) in [
+                                    ("Anywhere", &anywhere),
+                                    ("Lists and panes", &lists),
+                                    ("Live guide", &guide),
+                                    ("While playing", &player),
+                                ]
+                                .into_iter()
+                                .enumerate()
+                                {
+                                    ui::kit::section(ui, title);
+                                    shortcut_rows(ui, i, rows, stacked);
+                                }
+                            });
+                        ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new("Esc or ? to close")
+                                .text_style(egui::TextStyle::Small)
+                                .color(p.fg_muted),
+                        );
+                    });
+            });
     }
 
     fn settings_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -1977,9 +2262,9 @@ impl App {
             }
         }
 
-        ui.separator();
+        ui.add_space(8.0);
         ui.collapsing(
-            "Player test panel (temporary — Phase 2 spike carryover)",
+            "Player test panel",
             |ui| {
                 self.player_test_panel(ui, ctx);
             },
@@ -2010,7 +2295,7 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    ui.colored_label(egui::Color32::RED, format!("Player unavailable: {e}"));
+                    ui.colored_label(theme::palette().danger, format!("Player unavailable: {e}"));
                 }
             }
         });
@@ -2036,11 +2321,18 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.drain_messages(ctx);
 
+        // Keyboard gating for the shell and every screen (see `ui::nav`).
+        // A stale one-shot search-focus request must not outlive its frame.
+        ui::nav::take_search_focus(ctx);
+        ui::nav::set_player_open(ctx, self.player_open());
+        ui::nav::set_modal_open(ctx, self.show_shortcuts || self.file_info.is_some());
+        let toggle_help = self.handle_global_keys(ctx);
+
         // Applied unconditionally every frame rather than only on change —
         // cheap and idempotent, and avoids needing a separate "did the
         // settings screen just change this" signal for two fields that live
         // entirely outside egui's own widget state.
-        ctx.set_theme(self.settings.theme);
+        theme::tick(ctx, self.settings.theme);
         if let Ok(player) = &self.player {
             if self.applied_caption_style != Some(self.settings.caption_style) {
                 player.apply_caption_style(&self.settings.caption_style);
@@ -2055,40 +2347,72 @@ impl eframe::App for App {
             },
         ));
 
-        // No `.resizable(true)`/fixed `.default_width()` — left to size
-        // itself to content each frame (egui's `SidePanel` always stores
-        // its actual rendered width and uses that as next frame's starting
-        // width regardless of the resizable flag; the earlier resize-bug
-        // investigation on the list panels turned up this exact mechanism
-        // as the *cause* of a bug there, but it's exactly the *feature*
-        // wanted here — "just wide enough for the menu text," collapsing
-        // to icon-width and expanding back automatically with no drag
-        // needed). Only a `min_width` floor is set, low enough to allow
-        // the icon-only collapsed state (egui's own default floor, 96px,
-        // would otherwise force it wider than that).
-        egui::SidePanel::left("sidebar")
+        // Width: the old panel auto-sized itself from content each frame
+        // (egui's `SidePanel` stores its rendered width and starts the next
+        // frame from it), which only works while nothing in the panel
+        // stretches to the *available* width. Rows are now full-width, so
+        // the width is computed up front from the widest label's font
+        // metrics instead (`sidebar_expanded_width`) and applied with
+        // `exact_width` — still content-driven, still collapsing to
+        // glyph-width and expanding back automatically, but with no
+        // feedback loop: nothing inside reads last frame's panel width to
+        // decide how wide to be. Row text is truncated, never wrapped, for
+        // the same reason (a wrapping label reports a wanted width larger
+        // than it was given).
+        let class = ui::layout::width_class(ctx);
+        let wide = class == ui::layout::WidthClass::Wide;
+        let sidebar_collapsed = self.sidebar_collapsed_now(ctx);
+        let sidebar_width = if sidebar_collapsed {
+            SIDEBAR_COLLAPSED_WIDTH
+        } else {
+            Self::sidebar_expanded_width(ctx)
+        };
+        let pal = theme::palette();
+        let sidebar = egui::SidePanel::left("sidebar")
             .resizable(false)
-            .min_width(28.0)
+            .exact_width(sidebar_width)
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.surface)
+                    .inner_margin(egui::Margin::symmetric(8.0, 12.0)),
+            )
             .show(ctx, |ui| {
+                let collapsed = sidebar_collapsed;
+                ui.spacing_mut().item_spacing.y = 2.0;
+                // The collapse toggle only means something in Wide windows;
+                // elsewhere the rail is forced.
+                if wide {
                 ui.horizontal(|ui| {
-                    if !self.settings.sidebar_collapsed {
-                        ui.heading("DVRDesk");
+                    if !collapsed {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("DVRDesk")
+                                    .font(theme::bold(15.0))
+                                    .color(pal.fg),
+                            )
+                            .truncate(),
+                        );
                     }
-                    let (toggle_icon, hover) = if self.settings.sidebar_collapsed {
-                        ("☰", "Expand menu")
+                    let (toggle_icon, hover) = if collapsed {
+                        (ui::kit::icon::MENU, "Expand menu")
                     } else {
-                        ("◀", "Collapse menu")
+                        (ui::kit::icon::COLLAPSE, "Collapse menu")
                     };
-                    if ui.button(toggle_icon).on_hover_text(hover).clicked() {
-                        self.settings.sidebar_collapsed = !self.settings.sidebar_collapsed;
-                        if let Err(e) = self.settings.save() {
-                            eprintln!("settings: failed to save: {e}");
+                    let layout = if collapsed {
+                        egui::Layout::left_to_right(egui::Align::Center)
+                    } else {
+                        egui::Layout::right_to_left(egui::Align::Center)
+                    };
+                    ui.with_layout(layout, |ui| {
+                        if ui::kit::icon_button(ui, toggle_icon, hover).clicked() {
+                            self.toggle_sidebar_preference();
                         }
-                    }
+                    });
                 });
-                sidebar_separator(ui);
+                }
+                ui.add_space(8.0);
 
-                if !self.settings.sidebar_collapsed && !self.settings.servers.is_empty() {
+                if !collapsed && !self.settings.servers.is_empty() {
                     let current_name = self
                         .settings
                         .active_server_id
@@ -2098,16 +2422,8 @@ impl eframe::App for App {
                         .unwrap_or_else(|| "Select server".to_string());
                     let mut switch_to: Option<String> = None;
                     egui::ComboBox::from_id_salt("sidebar_server")
-                        // `ComboBox` has a hardcoded 100px minimum width
-                        // (`Spacing::combo_width`) applied regardless of
-                        // how short the selected text actually is — with
-                        // nothing else in this sidebar needing anywhere
-                        // near that, it alone was close to doubling the
-                        // panel's auto-fit width past what "DVRDesk ◀"
-                        // needs. `.width(0.0)` removes that floor,
-                        // letting it size to its actual selected text.
-                        .width(0.0)
-                        .selected_text(current_name)
+                        .width(ui.available_width())
+                        .selected_text(format!("{}  {current_name}", ui::kit::icon::SERVER))
                         .show_ui(ui, |ui| {
                             for server in &self.settings.servers {
                                 let selected = self.settings.active_server_id.as_deref()
@@ -2120,64 +2436,44 @@ impl eframe::App for App {
                     if let Some(id) = switch_to {
                         self.switch_active_server(ctx, id);
                     }
-                    sidebar_separator(ui);
+                    ui.add_space(8.0);
                 }
 
+                use ui::kit::icon;
+                self.nav_button(ui, icon::RECENT, "Recent", "Recent", Screen::Recent);
+                self.nav_button(ui, icon::LIVE, "Live", "Live", Screen::Live);
+                self.nav_button(ui, icon::TV, "TV Shows", "TV shows", Screen::tv_shows());
+                self.nav_button(ui, icon::MOVIE, "Movies", "Movies", Screen::movies());
+                self.nav_button(ui, icon::VIDEO, "Videos", "Videos", Screen::library());
                 self.nav_button(
                     ui,
-                    egui::include_image!("../assets/icons/recent.png"),
-                    "Recent",
-                    Screen::Recent,
-                );
-                self.nav_button(
-                    ui,
-                    egui::include_image!("../assets/icons/live.png"),
-                    "Live",
-                    Screen::Live,
-                );
-                self.nav_button(
-                    ui,
-                    egui::include_image!("../assets/icons/tvshows.png"),
-                    "TV Shows",
-                    Screen::tv_shows(),
-                );
-                self.nav_button(
-                    ui,
-                    egui::include_image!("../assets/icons/movies.png"),
-                    "Movies",
-                    Screen::movies(),
-                );
-                self.nav_button(
-                    ui,
-                    egui::include_image!("../assets/icons/videos.png"),
-                    "Videos",
-                    Screen::library(),
-                );
-                self.nav_button(
-                    ui,
-                    egui::include_image!("../assets/icons/collections.png"),
+                    icon::COLLECTION,
+                    "Collections",
                     "Collections",
                     Screen::collections(),
                 );
-                self.nav_button(
-                    ui,
-                    egui::include_image!("../assets/icons/downloads.png"),
-                    "Downloads",
-                    Screen::Downloads,
-                );
-                self.nav_button(
-                    ui,
-                    egui::include_image!("../assets/icons/search.png"),
-                    "Search",
-                    Screen::Search,
-                );
-                self.nav_button(
-                    ui,
-                    egui::include_image!("../assets/icons/settings.png"),
-                    "Settings",
-                    Screen::Settings,
-                );
+                self.nav_button(ui, icon::DOWNLOAD, "Downloads", "Downloads", Screen::Downloads);
+                self.nav_button(ui, icon::SEARCH, "Search", "Search", Screen::Search);
+
+                // Settings sits at the bottom of the sidebar.
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    self.nav_button(ui, icon::SETTINGS, "Settings", "Settings", Screen::Settings);
+                });
             });
+        // 1px border on the sidebar's right edge only.
+        let edge = sidebar.response.rect;
+        ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Background,
+            egui::Id::new("sidebar_border"),
+        ))
+        .rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(edge.right() - 1.0, edge.top()),
+                edge.right_bottom(),
+            ),
+            0.0,
+            pal.border,
+        );
 
         if matches!(self.screen, Screen::Recent) {
             self.ensure_recent_loaded(ctx);
@@ -2233,6 +2529,11 @@ impl eframe::App for App {
             self.ensure_live_loaded(ctx);
         }
 
+        // Before the player overlay and screens read input, so Esc closing
+        // the shortcuts doesn't also close the player.
+        self.shortcuts_overlay(ctx, toggle_help);
+        ui::nav::set_modal_open(ctx, self.show_shortcuts);
+
         let mut toggle_watched_action: Option<(String, bool)> = None;
         let mut trash_action: Option<String> = None;
         let mut download_action: Option<api::types::Recording> = None;
@@ -2260,13 +2561,22 @@ impl eframe::App for App {
         // selection highlight but not egui's separate focus-border one).
 
         let play_rec = egui::CentralPanel::default()
+            .frame(
+                egui::Frame::none()
+                    .fill(pal.bg)
+                    .inner_margin(match class {
+                        ui::layout::WidthClass::Compact => egui::Margin::symmetric(12.0, 10.0),
+                        ui::layout::WidthClass::Medium => egui::Margin::symmetric(16.0, 12.0),
+                        ui::layout::WidthClass::Wide => egui::Margin::symmetric(20.0, 16.0),
+                    }),
+            )
             .show(ctx, |ui| {
                 if !self.update_dismissed {
                     if let Some(info) = &self.update_info {
                         let version = info.version.clone();
                         let url = info.url.clone();
                         egui::Frame::none()
-                            .fill(ui.visuals().hyperlink_color.gamma_multiply(0.15))
+                            .fill(pal.accent.gamma_multiply(0.15))
                             .inner_margin(6.0)
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
@@ -2275,7 +2585,7 @@ impl eframe::App for App {
                                         env!("CARGO_PKG_VERSION")
                                     ));
                                     ui.hyperlink_to("View release", &url);
-                                    if ui.small_button("✖").clicked() {
+                                    if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss").clicked() {
                                         self.update_dismissed = true;
                                     }
                                 });
@@ -2285,12 +2595,12 @@ impl eframe::App for App {
                 }
                 if let Some(error) = self.error_notice.clone() {
                     egui::Frame::none()
-                        .fill(ui.visuals().error_fg_color.gamma_multiply(0.15))
+                        .fill(pal.danger.gamma_multiply(0.15))
                         .inner_margin(6.0)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(&error);
-                                if ui.small_button("✖").clicked() {
+                                if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss").clicked() {
                                     self.error_notice = None;
                                 }
                             });
@@ -2299,12 +2609,12 @@ impl eframe::App for App {
                 }
                 if let Some(notice) = self.pending_pass_notice.clone() {
                     egui::Frame::none()
-                        .fill(ui.visuals().warn_fg_color.gamma_multiply(0.15))
+                        .fill(pal.warn.gamma_multiply(0.15))
                         .inner_margin(6.0)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(&notice);
-                                if ui.small_button("✖").clicked() {
+                                if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss").clicked() {
                                     self.pending_pass_notice = None;
                                 }
                             });
@@ -2684,25 +2994,71 @@ impl eframe::App for App {
     }
 }
 
-/// A `ui.separator()` substitute for the auto-fit sidebar: the plain widget
-/// stretches to `ui.available_size_before_wrap()`, which for a `SidePanel`
-/// is the panel's *allocated* width from last frame's stored `PanelState` —
-/// not the width its content actually needs this frame. That's fine in a
-/// fixed-width panel, but it defeats the sidebar's content-driven auto-sizing:
-/// a full-width separator's own rect becomes part of the measured content
-/// bounding box that gets stored as *this* frame's width, so once the panel
-/// has ever been wide (e.g. expanded, or a stale width persisted from a
-/// previous run) the separator keeps reporting that same width back forever,
-/// even after collapsing — confirmed directly via a diagnostic trace showing
-/// `min_rect` at 19px (icon-only content) alongside a stretched separator
-/// still reporting 184px. Bounding the separator's own width to whatever the
-/// sidebar has *actually* laid out so far (`ui.min_rect().width()`) breaks
-/// that feedback loop without changing anything else's sizing.
-fn sidebar_separator(ui: &mut egui::Ui) {
-    let content_width = ui.min_rect().width().max(20.0);
-    ui.scope(|ui| {
-        ui.set_max_width(content_width);
-        ui.separator();
+/// Human-readable name for a keybinding string such as `"Shift+ArrowLeft"`
+/// or `" "` (see `player::keybindings`).
+fn key_display(binding: &str) -> String {
+    let (shift, name) = match binding.strip_prefix("Shift+") {
+        Some(rest) => (true, rest),
+        None => (false, binding),
+    };
+    let key = match name {
+        "ArrowRight" => "→".to_string(),
+        "ArrowLeft" => "←".to_string(),
+        "ArrowUp" => "↑".to_string(),
+        "ArrowDown" => "↓".to_string(),
+        "Escape" => "Esc".to_string(),
+        " " | "Space" => "Space".to_string(),
+        n if n.chars().count() == 1 => n.to_uppercase(),
+        n => n.to_string(),
+    };
+    if shift {
+        format!("Shift + {key}")
+    } else {
+        key
+    }
+}
+
+/// Key/description rows for the shortcuts overlay: a two-column grid when
+/// there's room, otherwise each row's chips above its (wrapping) description.
+fn shortcut_rows(ui: &mut egui::Ui, salt: usize, rows: &[(String, Vec<String>)], stacked: bool) {
+    let p = theme::palette();
+    if stacked {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        for (desc, keys) in rows {
+            key_chips(ui, keys);
+            ui.add(egui::Label::new(egui::RichText::new(desc).color(p.fg_dim)).wrap());
+            ui.add_space(4.0);
+        }
+    } else {
+        egui::Grid::new(("shortcuts_grid", salt))
+            .num_columns(2)
+            .spacing(egui::vec2(24.0, 8.0))
+            .show(ui, |ui| {
+                for (desc, keys) in rows {
+                    key_chips(ui, keys);
+                    ui.add(egui::Label::new(egui::RichText::new(desc).color(p.fg_dim)).wrap());
+                    ui.end_row();
+                }
+            });
+    }
+}
+
+/// A wrapping row of key chips (already display strings): sunken fill, small
+/// radius, monospace.
+fn key_chips(ui: &mut egui::Ui, keys: &[String]) {
+    let p = theme::palette();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for key in keys {
+            egui::Frame::none()
+                .fill(p.sunken)
+                .stroke(egui::Stroke::new(1.0_f32, p.border))
+                .rounding(theme::small_radius())
+                .inner_margin(egui::Margin::symmetric(6.0, 2.0))
+                .show(ui, |ui| {
+                    ui.label(egui::RichText::new(key).monospace().color(p.fg));
+                });
+        }
     });
 }
 

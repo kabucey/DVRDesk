@@ -98,13 +98,11 @@ pub fn always_on_top_hint() -> Option<&'static str> {
     }
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
         Some(
-            "Wayland doesn't let apps keep a window on top. Float the window and pin it \
-             with your Hyprland pin binding to keep it on top.",
+            "Not available on Wayland. Float the window and use Hyprland's pin binding.",
         )
     } else {
         Some(
-            "Wayland doesn't let apps keep a window on top. In GNOME, press Alt+Space \
-             on the window and choose Always on Top.",
+            "Not available on Wayland. In GNOME, press Alt+Space and choose Always on Top.",
         )
     }
 }

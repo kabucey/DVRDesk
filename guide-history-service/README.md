@@ -9,8 +9,7 @@ the previous day and let you jump to what was recorded.
 
 It's entirely optional and independent of any desktop client — run it
 once, anywhere on your network (the DVR box itself, a NAS, a Raspberry Pi,
-a spare Linux box), and point DVRDesk's Settings → Programming History at
-it. If you never set this up, DVRDesk's guide works exactly as it does
+a spare Linux box), and point DVRDesk's Settings → Guide history at it. If you never set this up, DVRDesk's guide works exactly as it does
 without it.
 
 ## Running it
@@ -42,8 +41,8 @@ flag (`--channels-dvr-url`, `--poll-secs`, `--retention-secs`,
 ## Installing it from DVRDesk (recommended)
 
 DVRDesk Native ships with this service. On the PC that runs Channels DVR (or
-another always-on PC), open DVRDesk's **Settings → Programming History** and
-click **Install on This PC**. It sets everything from the active server and
+another always-on PC), open DVRDesk's **Settings → Guide history** and click
+**Install on this PC**. It sets everything from the active server and
 starts the service at boot:
 
 - **Linux:** a `systemd --user` unit, with `loginctl enable-linger` so it
@@ -53,7 +52,7 @@ starts the service at boot:
   for administrator permission once.
 
 DVRDesk on other PCs checks for the service on the Channels DVR server's
-host at port 8790 and uses it automatically when Programming History is
+host at port 8790 and uses it automatically when the Guide history URL is
 blank.
 
 ## Running it unattended yourself

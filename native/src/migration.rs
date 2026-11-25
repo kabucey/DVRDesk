@@ -91,7 +91,7 @@ pub fn import(settings: &mut AppSettings, text: &str) -> Result<String, String> 
 /// existing id is never touched or removed, only ids not already present
 /// are appended. Every other field is a scalar preference and is
 /// overwritten unconditionally, since this only ever runs as an explicit,
-/// user-clicked action (either pasting, or clicking "Import Automatically").
+/// user-clicked action (either pasting, or clicking "Import its settings").
 fn apply(
     settings: &mut AppSettings,
     servers: Vec<MigrationServer>,

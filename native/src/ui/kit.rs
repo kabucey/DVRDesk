@@ -256,6 +256,18 @@ pub fn select_row_active(
     text: &str,
     trailing: Option<&str>,
 ) -> Response {
+    let color = palette().fg_dim;
+    select_row_status(ui, selected, active, text, trailing.map(|t| (t, color)))
+}
+
+/// [`select_row_active`] with the trailing text in a color of its own.
+pub fn select_row_status(
+    ui: &mut Ui,
+    selected: bool,
+    active: bool,
+    text: &str,
+    trailing: Option<(&str, Color32)>,
+) -> Response {
     let p = palette();
     let (rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
@@ -274,11 +286,11 @@ pub fn select_row_active(
     let font = TextStyle::Body.resolve(ui.style());
     let pad = 12.0;
     let mut right = rect.right() - pad;
-    if let Some(t) = trailing {
-        let g = painter.layout_no_wrap(t.to_string(), font.clone(), p.fg_dim);
+    if let Some((t, color)) = trailing {
+        let g = painter.layout_no_wrap(t.to_string(), font.clone(), color);
         let pos = pos2(right - g.size().x, rect.center().y - g.size().y * 0.5);
         right = pos.x - 8.0;
-        painter.galley(pos, g, p.fg_dim);
+        painter.galley(pos, g, color);
     }
     let width = (right - (rect.left() + pad)).max(0.0);
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font, p.fg);

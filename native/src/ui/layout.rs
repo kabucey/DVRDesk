@@ -137,6 +137,44 @@ pub fn two_pane_titled(
     }
 }
 
+/// A fixed-width category list beside its page: like [`two_pane_titled`], but
+/// the list doesn't resize, since its rows are short, known labels. In
+/// Compact only the active pane runs. Both closures borrow `data` in turn.
+#[allow(clippy::too_many_arguments)]
+pub fn two_pane_nav<T>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    state: &mut PaneState,
+    nav_width: f32,
+    detail_title: &str,
+    data: &mut T,
+    list: impl FnOnce(&mut Ui, bool, &mut T),
+    detail: impl FnOnce(&mut Ui, &mut T),
+) {
+    if width_class(ui.ctx()) == WidthClass::Compact {
+        if state.detail_active {
+            back_row(ui, state, Some(detail_title));
+            detail(ui, data);
+        } else {
+            list(ui, true, data);
+        }
+        return;
+    }
+    let active = !state.detail_active;
+    egui::SidePanel::left(Id::new(id))
+        .resizable(false)
+        .exact_width(nav_width)
+        .frame(egui::Frame::none().fill(palette().surface))
+        .show_inside(ui, |ui| {
+            let rect = ui.available_rect_before_wrap();
+            let mut child = ui.new_child(UiBuilder::new().max_rect(rect));
+            child.set_clip_rect(rect.intersect(ui.clip_rect()));
+            list(&mut child, active, data);
+            ui.allocate_rect(rect, Sense::hover());
+        });
+    detail(ui, data);
+}
+
 /// Returns `(min, max, default)` list-pane widths for `avail` points.
 fn list_width_range(avail: f32) -> (f32, f32, f32) {
     let max = (avail * LIST_MAX_FRACTION).max(LIST_MIN_WIDTH);

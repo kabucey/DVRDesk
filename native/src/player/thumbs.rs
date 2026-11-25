@@ -181,7 +181,10 @@ fn run(
                 {
                     break;
                 }
-                ctx.request_repaint();
+                // Whichever window is showing the scrubber (docked or the
+                // popped-out player) needs to pick the new thumbnail up.
+                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                ctx.request_repaint_of(crate::ui::player_overlay::pip_viewport_id());
             }
         }
         let _ = std::fs::remove_file(&out);

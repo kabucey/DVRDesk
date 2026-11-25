@@ -79,7 +79,7 @@ DVRDesk plays video with your system's libmpv.
 
 Channels DVR's guide only shows what's on now and later. The optional **Guide History service** keeps a record of the guide as it airs, so DVRDesk's Live guide can also show what was on earlier today and yesterday.
 
-Run it on one computer that stays on, ideally the one running Channels DVR. Every DVRDesk on your network can then use it. The easiest way to set it up is to run DVRDesk on that computer, open **Settings → Programming History**, and click **Install on This PC**. DVRDesk finds the service automatically when it runs on the Channels DVR computer.
+Run it on one computer that stays on, ideally the one running Channels DVR. Every DVRDesk on your network can then use it. The easiest way to set it up is to run DVRDesk on that computer, open **Settings → Guide history**, and click **Install on this PC**. DVRDesk finds the service automatically when it runs on the Channels DVR computer.
 
 To set it up by hand, or on a NAS or Raspberry Pi, see the [guide-history-service README](guide-history-service/README.md).
 
@@ -87,8 +87,8 @@ To set it up by hand, or on a NAS or Raspberry Pi, see the [guide-history-servic
 
 Your servers and preferences can come with you:
 
-- **Automatically:** open DVRDesk Native, go to **Settings**, and click **Import Automatically**. It reads 1.x's settings from the same computer, and 1.x can stay installed.
-- **From another computer:** in DVRDesk 1.x (v1.15.0 or newer), open **Settings → Migrate to DVRDesk Native**, click **Copy Settings for Migration**, and paste the result into DVRDesk Native's Settings.
+- **Automatically:** open DVRDesk Native, go to **Settings → Servers**, open **Import from DVRDesk 1.x**, and click **Import its settings**. It reads 1.x's settings from the same computer, and 1.x can stay installed.
+- **From another computer:** in DVRDesk 1.x (v1.15.0 or newer), open **Settings → Migrate to DVRDesk Native**, click **Copy Settings for Migration**, and paste the result into the same import section.
 
 ## Building from source
 

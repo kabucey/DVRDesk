@@ -25,7 +25,7 @@ pub enum DeployKind {
 }
 
 /// A configured place to run a `guide-history-service` instance, managed
-/// from Settings' "Deploy & Manage Instances" section — see `deploy.rs` for
+/// from Settings' guide history page — see `deploy.rs` for
 /// the actual create/test/deploy/test logic this only stores the config
 /// for. Mirrors `ServerOption`'s shape (a `Vec<T>` of drafts, one row per
 /// configured target).

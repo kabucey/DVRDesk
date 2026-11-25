@@ -39,8 +39,8 @@ Live guide can show what was on earlier today and yesterday.
 Run it on one PC that stays on, ideally the PC that runs Channels DVR.
 Every DVRDesk on your network can then use it.
 
-The easy way: run DVRDesk on that PC, open Settings > Programming
-History, and click Install on This PC. It sets everything up and starts
+The easy way: run DVRDesk on that PC, open Settings > Guide
+history, and click Install on this PC. It sets everything up and starts
 the service with Windows. Windows asks for administrator permission
 once.
 
@@ -88,8 +88,8 @@ To set it up by hand instead:
    The history is saved in C:\GuideHistory\guide-history.json.
 
 5. Point DVRDesk at it. If the service runs on the Channels DVR PC,
-   DVRDesk finds it by itself when Settings > Programming History is
-   left blank. Otherwise enter http://<that PC's address>:8790 there.
+   DVRDesk finds it by itself when the URL under Settings > Guide history
+   is left blank. Otherwise enter http://<that PC's address>:8790 there.
    (To find a PC's address, run ipconfig and look for IPv4 Address.)
 
 The history fills in from the time the service starts, so yesterday's

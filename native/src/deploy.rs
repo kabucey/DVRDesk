@@ -1,6 +1,6 @@
 //! Create/test/deploy/test workflow for `guide-history-service` instances,
-//! driven from Settings — the one-click "Install on This PC" in
-//! Programming History, and the "Deploy & Manage Instances" section.
+//! driven from Settings' guide history page — the one-click "Install on this
+//! PC", and the targets under "Other machines and custom installs".
 //! Local installs work on Linux (systemd user unit) and Windows (a boot-time
 //! SYSTEM scheduled task); remote installs are Linux over SSH only, since
 //! SSH servers on Windows are too rarely set up to build on.

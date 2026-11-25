@@ -4,7 +4,7 @@ A native Rust/egui/libmpv desktop client for [Channels DVR](https://getchannels.
 
 ## guide-history-service
 
-A small standalone companion service, `../guide-history-service/`, that continuously captures Channels DVR's guide data so the grid can show programming history the DVR's own forward-only guide API doesn't retain on its own. It's independently versioned and can run anywhere on the network — see its own README, or the "Deploy & Manage Instances" section under Settings for a built-in local/remote (SSH) setup wizard.
+A small standalone companion service, `../guide-history-service/`, that continuously captures Channels DVR's guide data so the grid can show programming history the DVR's own forward-only guide API doesn't retain on its own. It's independently versioned and can run anywhere on the network — see its own README, or Settings → Guide history → "Other machines and custom installs" for a built-in local/remote (SSH) setup wizard.
 
 ## Acknowledgments
 

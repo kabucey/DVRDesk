@@ -53,6 +53,12 @@ fn key_from_name(name: &str) -> Option<Key> {
     }
 }
 
+/// Whether `binding` names a key the player can match.
+pub fn is_valid_binding(binding: &str) -> bool {
+    let name = binding.strip_prefix("Shift+").unwrap_or(binding);
+    key_from_name(name).is_some()
+}
+
 /// True if any binding in the list was pressed *this frame* — matches the
 /// old app's `matchBinding()`: a `"Shift+X"` binding requires shift held; a
 /// plain binding is checked regardless of shift state (the old code never

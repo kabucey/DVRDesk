@@ -15,6 +15,7 @@
 //! commercial auto-skip (meaningful now that real seeking exists, but not
 //! ported yet).
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::player::captions::{CaptionKind, CaptionMode, CaptionTrack};
@@ -80,6 +81,96 @@ pub struct PlayerOverlayAction {
     pub new_pip: Option<bool>,
 }
 
+impl PlayerOverlayAction {
+    /// Folds `other` (a later action) into this one: flags OR together and
+    /// later `Some` values win.
+    fn has_any(&self) -> bool {
+        self.close
+            || self.save_frame
+            || self.new_caption_mode.is_some()
+            || self.new_skip_ads.is_some()
+            || self.new_speed.is_some()
+            || self.new_show_stats.is_some()
+            || self.new_pip.is_some()
+    }
+
+    fn merge(&mut self, other: PlayerOverlayAction) {
+        self.close |= other.close;
+        self.save_frame |= other.save_frame;
+        self.new_caption_mode = other.new_caption_mode.or(self.new_caption_mode);
+        self.new_skip_ads = other.new_skip_ads.or(self.new_skip_ads);
+        self.new_speed = other.new_speed.or(self.new_speed);
+        self.new_show_stats = other.new_show_stats.or(self.new_show_stats);
+        self.new_pip = other.new_pip.or(self.new_pip);
+    }
+}
+
+/// The PIP window's viewport id.
+pub fn pip_viewport_id() -> egui::ViewportId {
+    egui::ViewportId::from_hash_of("player_pip")
+}
+
+/// What the popped-out player window renders from and reports back through.
+///
+/// The PIP is a *deferred* viewport: it repaints on its own (driven by
+/// mpv's new-frame callback) without re-running the main window's UI, so
+/// its callback can't borrow from `App`. Instead the main pass copies the
+/// display state in here every pass it keeps the window alive, and the PIP
+/// leaves the actions it produces in `pending` for the next main pass to
+/// apply. Everything is touched on the event-loop thread only — egui runs
+/// deferred viewport callbacks there, between (never inside) main passes —
+/// so the mutex is never contended.
+pub struct PipState {
+    player: Option<Arc<Player>>,
+    now_playing: Option<NowPlaying>,
+    caption_tracks: Vec<CaptionTrack>,
+    caption_mode: CaptionMode,
+    skip_ads: bool,
+    speed: f64,
+    showing_skip_toast: bool,
+    skip_intervals: SkipIntervalsConfig,
+    keybindings: KeybindingsConfig,
+    diagnostics_enabled: bool,
+    show_stats: bool,
+    thumbs: Option<Arc<crate::player::thumbs::Thumbnails>>,
+    controls_active_since: Instant,
+    pending: PlayerOverlayAction,
+}
+
+pub type PipShared = Arc<Mutex<PipState>>;
+
+pub fn new_pip_shared() -> PipShared {
+    Arc::new(Mutex::new(PipState {
+        player: None,
+        now_playing: None,
+        caption_tracks: Vec::new(),
+        caption_mode: CaptionMode::Off,
+        skip_ads: true,
+        speed: 1.0,
+        showing_skip_toast: false,
+        skip_intervals: SkipIntervalsConfig::default(),
+        keybindings: KeybindingsConfig::default(),
+        diagnostics_enabled: false,
+        show_stats: false,
+        thumbs: None,
+        controls_active_since: Instant::now(),
+        pending: PlayerOverlayAction::default(),
+    }))
+}
+
+/// Drops the PIP's handles on the player (and the rest of its snapshot).
+/// Called when the pop-out ends and on app exit, so the mpv player is freed
+/// with the app rather than whenever egui gets around to dropping the
+/// viewport's callback.
+pub fn clear_pip_shared(shared: &PipShared) {
+    let mut s = shared.lock().unwrap();
+    s.player = None;
+    s.now_playing = None;
+    s.thumbs = None;
+    s.caption_tracks = Vec::new();
+    s.pending = PlayerOverlayAction::default();
+}
+
 /// Everything the overlay renders from — bundled so one body can be drawn
 /// either docked over the main window or inside the PIP window.
 struct View<'a> {
@@ -101,7 +192,7 @@ struct View<'a> {
 #[allow(clippy::too_many_arguments)]
 pub fn show(
     ctx: &egui::Context,
-    player: &Player,
+    player: &Arc<Player>,
     now_playing: &NowPlaying,
     caption_tracks: &[CaptionTrack],
     caption_mode: CaptionMode,
@@ -114,7 +205,8 @@ pub fn show(
     show_stats: bool,
     pip: bool,
     controls_active_since: &mut Instant,
-    thumbs: &crate::player::thumbs::Thumbnails,
+    thumbs: &Arc<crate::player::thumbs::Thumbnails>,
+    pip_shared: &PipShared,
 ) -> PlayerOverlayAction {
     let mut view = View {
         player,
@@ -132,6 +224,15 @@ pub fn show(
         thumbs,
     };
     let mut action = PlayerOverlayAction::default();
+    // No native multi-window support on this backend — the PIP can't leave
+    // the main window, so stay docked.
+    let pip = if pip && ctx.embed_viewports() {
+        action.new_pip = Some(false);
+        false
+    } else {
+        pip
+    };
+    view.pip = pip;
 
     let docked_size_id = egui::Id::new("player_docked_video_size");
     let pip_open_size_id = egui::Id::new("player_pip_open_size");
@@ -158,33 +259,56 @@ pub fn show(
             // `pip_resize_handles` instead, and moves by dragging the video.
             .with_decorations(false)
             .with_window_level(egui::WindowLevel::AlwaysOnTop);
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("player_pip"),
-            builder,
-            |pip_ctx, class| {
-                if class == egui::ViewportClass::Embedded {
-                    // No native multi-window support on this backend —
-                    // fall back to the docked overlay rather than a
-                    // window that can't leave the main one.
-                    view.pip = false;
-                    action.new_pip = Some(false);
-                    docked(pip_ctx, &view, &mut action, controls_active_since);
-                    return;
-                }
-                snap_pip_to_aspect(pip_ctx, player);
-                // The window's own close button docks the video back into
-                // the main window; ending playback stays on ✖ Close.
-                if pip_ctx.input(|i| i.viewport().close_requested()) {
-                    action.new_pip = Some(false);
-                }
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::none().fill(egui::Color32::BLACK))
-                    .show(pip_ctx, |ui| {
-                        let size = ui.available_size();
-                        body(pip_ctx, ui, size, &view, &mut action, controls_active_since);
-                    });
-            },
-        );
+        // Hand the PIP window what it renders from (see `PipState`), keeping
+        // the controls-idle clock in step both ways: a new playback resets
+        // the app's, while the window itself bumps the shared one.
+        let changed = {
+            let mut s = pip_shared.lock().unwrap();
+            let changed = s.caption_mode != caption_mode
+                || s.skip_ads != skip_ads
+                || s.speed != speed
+                || s.showing_skip_toast != showing_skip_toast
+                || s.show_stats != show_stats
+                || s.player.is_none();
+            if *controls_active_since > s.controls_active_since {
+                s.controls_active_since = *controls_active_since;
+            } else {
+                *controls_active_since = s.controls_active_since;
+            }
+            s.player = Some(player.clone());
+            s.now_playing = Some(now_playing.clone());
+            s.caption_tracks = caption_tracks.to_vec();
+            s.caption_mode = caption_mode;
+            s.skip_ads = skip_ads;
+            s.speed = speed;
+            s.showing_skip_toast = showing_skip_toast;
+            s.skip_intervals = skip_intervals;
+            s.keybindings = player_keybindings.clone();
+            s.diagnostics_enabled = diagnostics_enabled;
+            s.show_stats = show_stats;
+            s.thumbs = Some(thumbs.clone());
+            changed
+        };
+        // A paused window has no frames to pick the change up on.
+        if changed {
+            ctx.request_repaint_of(pip_viewport_id());
+        }
+        // A deferred viewport repaints on its own, without the main window
+        // — which is the point: every video frame repaints only this window.
+        // It has to be re-registered every main pass to stay open.
+        let shared = pip_shared.clone();
+        ctx.show_viewport_deferred(pip_viewport_id(), builder, move |pip_ctx, _class| {
+            crate::app::frame_log(pip_ctx, "pip");
+            show_pip_window(pip_ctx, &shared);
+        });
+        // Whatever the window did since the last main pass.
+        let from_window = std::mem::take(&mut pip_shared.lock().unwrap().pending);
+        if from_window.has_any() {
+            // Another pass, once the caller has applied these, so the
+            // window gets the result (see `changed` above).
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
+        }
+        action.merge(from_window);
     } else {
         // Forget the last PIP window, so the next pop-out starts fresh.
         ctx.data_mut(|d| {
@@ -198,13 +322,92 @@ pub fn show(
     // Wayland vsync is off (see main.rs), so that would spin a CPU core;
     // there mpv's new-frame callback requests repaints for the video, and
     // this only keeps the clock and control auto-hide ticking while paused.
-    // The PIP window repaints along with the main one.
-    if crate::ui::wayland_session() {
+    // The popped-out window ticks itself (`show_pip_window`); the main
+    // window just needs a steady pass for its playback bookkeeping (resume
+    // saves, captions, commercial skip), which used to ride on video frames.
+    if pip {
+        ctx.request_repaint_after(PIP_MAIN_TICK);
+    } else if crate::ui::wayland_session() {
         ctx.request_repaint_after(Duration::from_millis(250));
     } else {
         ctx.request_repaint();
     }
     action
+}
+
+/// How often the main window runs a pass while the video is popped out, for
+/// the playback bookkeeping `App::update` does (commercial skip wants it
+/// fairly prompt).
+const PIP_MAIN_TICK: Duration = Duration::from_millis(500);
+
+/// One pass of the popped-out window: the same body as the docked overlay,
+/// drawn in the PIP viewport from `PipState`.
+fn show_pip_window(pip_ctx: &egui::Context, shared: &PipShared) {
+    let mut guard = shared.lock().unwrap();
+    let s = &mut *guard;
+    let (Some(player), Some(now_playing), Some(thumbs)) =
+        (s.player.as_ref(), s.now_playing.as_ref(), s.thumbs.as_ref())
+    else {
+        // Between the pop-out ending and egui closing the window.
+        return;
+    };
+    let view = View {
+        player,
+        now_playing,
+        caption_tracks: &s.caption_tracks,
+        caption_mode: s.caption_mode,
+        skip_ads: s.skip_ads,
+        speed: s.speed,
+        showing_skip_toast: s.showing_skip_toast,
+        skip_intervals: s.skip_intervals,
+        player_keybindings: &s.keybindings,
+        diagnostics_enabled: s.diagnostics_enabled,
+        show_stats: s.show_stats,
+        pip: true,
+        thumbs,
+    };
+    let mut action = PlayerOverlayAction::default();
+    snap_pip_to_aspect(pip_ctx, player);
+    // The window's own close button docks the video back into the main
+    // window; ending playback stays on the close control.
+    if pip_ctx.input(|i| i.viewport().close_requested()) {
+        action.new_pip = Some(false);
+    }
+    egui::CentralPanel::default()
+        .frame(egui::Frame::none().fill(egui::Color32::BLACK))
+        .show(pip_ctx, |ui| {
+            let size = ui.available_size();
+            body(
+                pip_ctx,
+                ui,
+                size,
+                &view,
+                &mut action,
+                &mut s.controls_active_since,
+            );
+        });
+    // Clock and control auto-hide ticks. Video frames come from mpv's
+    // callback, which targets this viewport while it's open.
+    if crate::ui::wayland_session() {
+        pip_ctx.request_repaint_after(Duration::from_millis(250));
+    } else {
+        pip_ctx.request_repaint();
+    }
+    // mpv's repaint requests can start targeting this viewport before egui
+    // has created it, and egui drops requests for unknown viewports. A
+    // follow-up pass while the window is new makes sure mpv's frame gets
+    // rendered, so its next update callback lands here.
+    if pip_ctx.cumulative_pass_nr() < 2 {
+        pip_ctx.request_repaint();
+    }
+    let acted = action.has_any();
+    s.pending.merge(action);
+    drop(guard);
+    if acted {
+        // The main window applies it (it owns the state), then pushes the
+        // result back into `PipState` and repaints this window.
+        pip_ctx.request_repaint_of(egui::ViewportId::ROOT);
+    }
 }
 
 /// Resize bookkeeping for `snap_pip_to_aspect`, kept in egui's temp memory

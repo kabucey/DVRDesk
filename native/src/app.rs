@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use crate::api;
 use crate::async_bridge::{self, AsyncBridge, Msg};
 use crate::player::captions::{CaptionKind, CaptionMode, CaptionTrack};
+use std::sync::Arc;
 use crate::player::Player;
 use crate::screen::Screen;
 use crate::state::now_playing::NowPlaying;
@@ -40,7 +41,7 @@ pub struct App {
     settings_ui: ui::settings::SettingsState,
     screen: Screen,
     bridge: AsyncBridge,
-    player: Result<Player, String>,
+    player: Result<Arc<Player>, String>,
 
     // --- Phase 2 spike carryover: manual manifest-URL playback test panel.
     // Superseded by real playback wiring (double-click a recording) in
@@ -105,7 +106,13 @@ pub struct App {
     /// controls up regardless (see `player_overlay::show`'s own gating).
     player_controls_active_since: Instant,
     /// Scrubber hover thumbnails (lazy headless mpv; see `player::thumbs`).
-    scrub_thumbs: crate::player::thumbs::Thumbnails,
+    scrub_thumbs: Arc<crate::player::thumbs::Thumbnails>,
+    /// State shared with the popped-out player's own viewport (see
+    /// `player_overlay::PipState`).
+    pip_shared: ui::player_overlay::PipShared,
+    /// Whether the PIP window is up — tells the mpv repaint thread which
+    /// viewport the video frames repaint.
+    pip_active: Arc<std::sync::atomic::AtomicBool>,
 
     // Diagnostics — gated on settings.diagnostics_enabled, matching the
     // old app's Shift+S stats overlay / Copy Report button.
@@ -113,6 +120,7 @@ pub struct App {
     /// The caption style last pushed to mpv, so it's only re-sent when the
     /// user changes it in Settings.
     applied_caption_style: Option<crate::state::settings::CaptionStyle>,
+    applied_on_top: Option<bool>,
     /// Servers already checked for a history service on their own host,
     /// so each is probed once per session.
     history_discovery_tried: std::collections::HashSet<String>,
@@ -166,19 +174,18 @@ impl App {
         theme::install(&cc.egui_ctx, settings.theme);
         let settings_ui = ui::settings::SettingsState::new(&settings);
 
+        let pip_active = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let player = match cc.get_proc_address {
             Some(get_proc_address) => {
                 let mpv_log = settings
                     .diagnostics_enabled
                     .then(|| settings.cache_path().join("mpv.log"));
-                // Targets the root window explicitly: this runs on an mpv
-                // thread, where "the current viewport" could be the PIP one
-                // mid-frame. The PIP window repaints along with the root.
                 Player::new(
                     get_proc_address,
                     mpv_log.as_deref(),
-                    repaint_notifier(cc.egui_ctx.clone()),
+                    repaint_notifier(cc.egui_ctx.clone(), pip_active.clone()),
                 )
+                .map(Arc::new)
             }
             None => Err(
                 "cc.get_proc_address is None — eframe is not using the Glow renderer".to_string(),
@@ -217,10 +224,17 @@ impl App {
             });
         }
 
+        // With no server there is nothing to browse, so start where one is added.
+        let screen = if settings.servers.is_empty() {
+            Screen::Settings
+        } else {
+            Screen::default()
+        };
+
         Self {
             settings,
             settings_ui,
-            screen: Screen::default(),
+            screen,
             bridge,
             player,
             test_manifest_url: String::new(),
@@ -255,9 +269,12 @@ impl App {
             playing_url: String::new(),
             player_controls_active_since: Instant::now(),
             scrub_thumbs: Default::default(),
+            pip_shared: ui::player_overlay::new_pip_shared(),
+            pip_active,
 
             show_stats: false,
             applied_caption_style: None,
+            applied_on_top: None,
             history_discovery_tried: std::collections::HashSet::new(),
             show_shortcuts: false,
             keyboard_mode: false,
@@ -1187,7 +1204,7 @@ impl App {
         }
     }
 
-    /// With no Programming History URL set, checks once whether a history
+    /// With no guide history URL set, checks once whether a history
     /// service is answering on the active Channels DVR server's own host at
     /// the default port — the recommended setup (installed from Settings on
     /// the DVR's PC), which then needs no setup on any other client.
@@ -2186,6 +2203,15 @@ impl App {
             ("Program details".into(), s(&["Enter"])),
             ("Watch the channel live".into(), s(&["p"])),
         ];
+        let settings: Rows = vec![
+            ("Edit or press the control".into(), s(&["Enter", "Space"])),
+            ("Finish editing".into(), s(&["Esc", "Enter", "Tab"])),
+            ("Add a server or target".into(), s(&["a"])),
+            ("Test the server or target".into(), s(&["t"])),
+            ("Use the server".into(), s(&["u"])),
+            ("Remove (press twice)".into(), s(&["d", "x", "Delete"])),
+            ("Reset keys or captions".into(), s(&["r"])),
+        ];
         let player: Rows = vec![
             ("Play or pause".into(), bound(&kb.play_pause)),
             (format!("Skip forward {}s", skip.skip_forward), bound(&kb.skip_forward)),
@@ -2224,6 +2250,7 @@ impl App {
                                     ("Anywhere", &anywhere),
                                     ("Lists and panes", &lists),
                                     ("Live guide", &guide),
+                                    ("Settings", &settings),
                                     ("While playing", &player),
                                 ]
                                 .into_iter()
@@ -2246,7 +2273,18 @@ impl App {
     fn settings_screen(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let action =
             ui::settings::show(ui, &mut self.settings_ui, &mut self.settings, &self.deploys);
+        self.apply_settings_action(ctx, action);
 
+        ui.add_space(8.0);
+        ui.collapsing(
+            "Player test panel",
+            |ui| {
+                self.player_test_panel(ui, ctx);
+            },
+        );
+    }
+
+    fn apply_settings_action(&mut self, ctx: &egui::Context, action: ui::settings::SettingsAction) {
         if let Some((server_id, url)) = action.probe_server {
             let tx = self.bridge.tx.clone();
             let probe_ctx = ctx.clone();
@@ -2263,9 +2301,11 @@ impl App {
             });
         }
         if action.settings_changed {
-            if let Err(e) = self.settings.save() {
-                eprintln!("settings: failed to save: {e}");
+            let result = self.settings.save().map_err(|e| e.to_string());
+            if let Err(e) = &result {
+                crate::logline!("settings: failed to save: {e}");
             }
+            self.settings_ui.save_finished(result);
         }
         if let Some(id) = action.switch_server {
             self.switch_active_server(ctx, id);
@@ -2300,14 +2340,6 @@ impl App {
                 eprintln!("channel_genres: failed to save after reset: {e}");
             }
         }
-
-        ui.add_space(8.0);
-        ui.collapsing(
-            "Player test panel",
-            |ui| {
-                self.player_test_panel(ui, ctx);
-            },
-        );
     }
 
     fn player_test_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -2357,6 +2389,22 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// A valid edit still sitting in a Settings field is saved on the way out.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Let go of the PIP window's handle on the player so it is freed
+        // with the app, while the GL context is still current.
+        ui::player_overlay::clear_pip_shared(&self.pip_shared);
+        let action = self.settings_ui.flush(&mut self.settings);
+        if let Some(id) = &action.switch_server {
+            self.settings.active_server_id = Some(id.clone());
+        }
+        if action.settings_changed || action.switch_server.is_some() {
+            if let Err(e) = self.settings.save() {
+                crate::logline!("settings: failed to save: {e}");
+            }
+        }
+    }
+
     /// Keyboard navigation hides the mouse's hover: a key press tells egui
     /// the pointer has left, so no row under a resting mouse keeps its hover
     /// fill (and the cursor hides). Moving the mouse brings it all back; a
@@ -2395,6 +2443,8 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+
+        frame_log(ctx, "main");
         self.drain_messages(ctx);
         if self.keyboard_mode {
             ctx.set_cursor_icon(egui::CursorIcon::None);
@@ -2418,13 +2468,17 @@ impl eframe::App for App {
                 self.applied_caption_style = Some(self.settings.caption_style);
             }
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(
-            if self.settings.window_always_on_top {
+        // Only on change: any viewport command schedules a repaint, so
+        // sending it every frame would keep the app rendering forever.
+        let on_top = self.settings.window_always_on_top;
+        if self.applied_on_top != Some(on_top) {
+            self.applied_on_top = Some(on_top);
+            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if on_top {
                 egui::WindowLevel::AlwaysOnTop
             } else {
                 egui::WindowLevel::Normal
-            },
-        ));
+            }));
+        }
 
         // Width: the old panel auto-sized itself from content each frame
         // (egui's `SidePanel` stores its rendered width and starts the next
@@ -2639,6 +2693,10 @@ impl eframe::App for App {
         // stay in sync (previously out of sync: click set this app's own
         // selection highlight but not egui's separate focus-border one).
 
+        // The docked player covers the whole window, so the screen behind it
+        // is not laid out at all: re-running a library grid for every video
+        // frame cost ~6 ms of CPU each (about 90% of a core at 60 fps).
+        let player_covers = self.player_open();
         let play_rec = egui::CentralPanel::default()
             .frame(
                 egui::Frame::none()
@@ -2650,6 +2708,9 @@ impl eframe::App for App {
                     }),
             )
             .show(ctx, |ui| {
+                if player_covers {
+                    return None;
+                }
                 if !self.update_dismissed {
                     if let Some(info) = &self.update_info {
                         let version = info.version.clone();
@@ -3012,6 +3073,7 @@ impl eframe::App for App {
                     self.player_pip,
                     &mut self.player_controls_active_since,
                     &self.scrub_thumbs,
+                    &self.pip_shared,
                 );
                 close_playback = action.close;
                 new_caption_mode = action.new_caption_mode;
@@ -3051,6 +3113,12 @@ impl eframe::App for App {
         if close_playback {
             self.stop_playback(ctx);
         }
+        // Video frames repaint whichever window shows the video; the PIP's
+        // handles on the player are released when it goes away.
+        let pip_up = self.player_pip && self.now_playing.is_some() && self.player.is_ok();
+        if self.pip_active.swap(pip_up, std::sync::atomic::Ordering::AcqRel) && !pip_up {
+            ui::player_overlay::clear_pip_shared(&self.pip_shared);
+        }
 
         if let Err(load_error) = &self.player {
             let action = ui::mpv_needed::show(ctx, &mut self.mpv_needed, load_error);
@@ -3070,6 +3138,12 @@ impl eframe::App for App {
                     Err(e) => crate::logline!("restart failed: {e}"),
                 }
             }
+        }
+
+        // Leaving Settings mid-edit must not lose the edit.
+        if !matches!(self.screen, Screen::Settings) {
+            let action = self.settings_ui.flush(&mut self.settings);
+            self.apply_settings_action(ctx, action);
         }
     }
 }
@@ -3264,9 +3338,12 @@ struct FileInfoDialog {
 /// callback waiting for the lock. So the callback only flags a helper
 /// thread, which does the waiting instead. The thread ends when the player
 /// (and with it this closure's sender) is dropped.
-fn repaint_notifier(ctx: egui::Context) -> Box<dyn Fn() + Send + Sync> {
+fn repaint_notifier(
+    ctx: egui::Context,
+    pip_active: Arc<std::sync::atomic::AtomicBool>,
+) -> Box<dyn Fn() + Send + Sync> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{mpsc, Arc};
+    use std::sync::mpsc;
 
     let (tx, rx) = mpsc::channel::<()>();
     let pending = Arc::new(AtomicBool::new(false));
@@ -3276,7 +3353,19 @@ fn repaint_notifier(ctx: egui::Context) -> Box<dyn Fn() + Send + Sync> {
         .spawn(move || {
             while rx.recv().is_ok() {
                 thread_pending.store(false, Ordering::Release);
-                ctx.request_repaint_of(egui::ViewportId::ROOT);
+                // egui turns a zero-delay request into two passes ("to give
+                // things time to settle"); a 1 us delay is the same wakeup
+                // without the extra pass.
+                // The video is drawn by whichever window shows it. Targeted
+                // explicitly: this runs on a helper thread, where "the
+                // current viewport" means nothing. The popped-out window is
+                // a deferred viewport, so these repaint it alone.
+                let target = if pip_active.load(Ordering::Acquire) {
+                    ui::player_overlay::pip_viewport_id()
+                } else {
+                    egui::ViewportId::ROOT
+                };
+                ctx.request_repaint_after_for(std::time::Duration::from_micros(1), target);
             }
         })
         .expect("failed to spawn the mpv repaint thread");
@@ -3287,4 +3376,30 @@ fn repaint_notifier(ctx: egui::Context) -> Box<dyn Fn() + Send + Sync> {
             let _ = tx.send(());
         }
     })
+}
+
+/// Dev diagnostic: with `DVRDESK_FRAME_LOG=1`, logs frames per second and
+/// the `request_repaint` call sites that caused them, once a second.
+pub(crate) fn frame_log(ctx: &egui::Context, label: &str) {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static ON: OnceLock<bool> = OnceLock::new();
+    static STATE: Mutex<Option<HashMap<String, (std::time::Instant, u32)>>> = Mutex::new(None);
+    if !*ON.get_or_init(|| std::env::var_os("DVRDESK_FRAME_LOG").is_some_and(|v| v != "0")) {
+        return;
+    }
+    let mut g = STATE.lock().unwrap();
+    let (since, frames) = g
+        .get_or_insert_with(HashMap::new)
+        .entry(label.to_string())
+        .or_insert_with(|| (std::time::Instant::now(), 0));
+    *frames += 1;
+    if since.elapsed() >= std::time::Duration::from_secs(1) {
+        let causes: Vec<String> = ctx.repaint_causes().iter().map(|c| c.to_string()).collect();
+        let line = format!("{label} frames/s: {frames}; repaint causes: {causes:?}");
+        crate::log::write_line(&line);
+        eprintln!("{line}");
+        *since = std::time::Instant::now();
+        *frames = 0;
+    }
 }

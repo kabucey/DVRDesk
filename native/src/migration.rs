@@ -231,7 +231,9 @@ fn read_sqlite_store(path: &Path) -> Result<LegacyStore, String> {
         .prepare("SELECT key, value FROM ItemTable")
         .map_err(|e| format!("Couldn't read the old app's settings database: {e}"))?;
     let rows = stmt
-        .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?)))
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
+        })
         .map_err(|e| format!("Couldn't read the old app's settings database: {e}"))?;
     Ok(rows
         .filter_map(Result::ok)
@@ -268,7 +270,8 @@ fn read_leveldb_store(path: &Path) -> Result<LegacyStore, String> {
         for entry in std::fs::read_dir(path)
             .map_err(|e| format!("Couldn't read the old app's settings directory: {e}"))?
         {
-            let entry = entry.map_err(|e| format!("Couldn't read the old app's settings directory: {e}"))?;
+            let entry = entry
+                .map_err(|e| format!("Couldn't read the old app's settings directory: {e}"))?;
             if entry.file_name() == "LOCK" || !entry.path().is_file() {
                 continue;
             }
@@ -292,9 +295,10 @@ fn read_leveldb_store(path: &Path) -> Result<LegacyStore, String> {
             let Some(encoded_key) = k.strip_prefix(prefix.as_bytes()) else {
                 continue;
             };
-            if let (Some(key), Some(value)) =
-                (decode_chromium_string(encoded_key), decode_chromium_string(&v))
-            {
+            if let (Some(key), Some(value)) = (
+                decode_chromium_string(encoded_key),
+                decode_chromium_string(&v),
+            ) {
                 store.insert(key, value);
             }
         }
@@ -413,7 +417,8 @@ mod tests {
     /// path is covered on any platform.
     #[test]
     fn sqlite_store_decodes_webkitgtk_layout() {
-        let path = std::env::temp_dir().join(format!("dvrdesk-ls-test-{}.sqlite", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("dvrdesk-ls-test-{}.sqlite", std::process::id()));
         let _ = std::fs::remove_file(&path);
         {
             let conn = rusqlite::Connection::open(&path).unwrap();
@@ -427,19 +432,28 @@ mod tests {
                 ("dvr_active_server_id", "default"),
                 ("window_always_on_top", "true"),
             ] {
-                conn.execute("INSERT INTO ItemTable VALUES (?1, ?2)", rusqlite::params![k, utf16le(v)])
-                    .unwrap();
+                conn.execute(
+                    "INSERT INTO ItemTable VALUES (?1, ?2)",
+                    rusqlite::params![k, utf16le(v)],
+                )
+                .unwrap();
             }
         }
         let store = read_sqlite_store(&path);
         let _ = std::fs::remove_file(&path);
         let store = store.unwrap();
 
-        assert_eq!(store.get("dvr_active_server_id").map(String::as_str), Some("default"));
+        assert_eq!(
+            store.get("dvr_active_server_id").map(String::as_str),
+            Some("default")
+        );
         assert!(read_bool(&store, "window_always_on_top"));
         let servers: Vec<RawServer> = serde_json::from_str(&store["dvr_servers"]).unwrap();
         assert_eq!(servers[0].url, "http://192.168.3.150:8089");
-        assert_eq!(servers[0].tailscale_url.as_deref(), Some("http://100.89.141.101:8089"));
+        assert_eq!(
+            servers[0].tailscale_url.as_deref(),
+            Some("http://100.89.141.101:8089")
+        );
     }
 
     /// Reads the real old-app store on this machine (WebView2 LevelDB on
@@ -461,8 +475,14 @@ mod tests {
         let mut settings = AppSettings::default();
         eprintln!("{:?}", import_from_legacy_install(&mut settings));
         for s in &settings.servers {
-            eprintln!("server: {} ({}) {} ts={:?}", s.name, s.id, s.url, s.tailscale_url);
+            eprintln!(
+                "server: {} ({}) {} ts={:?}",
+                s.name, s.id, s.url, s.tailscale_url
+            );
         }
-        eprintln!("active={:?} theme={:?} aot={}", settings.active_server_id, settings.theme, settings.window_always_on_top);
+        eprintln!(
+            "active={:?} theme={:?} aot={}",
+            settings.active_server_id, settings.theme, settings.window_always_on_top
+        );
     }
 }

@@ -10,8 +10,8 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-pub use growing::GrowingSource;
 use growing::Growing;
+pub use growing::GrowingSource;
 
 use mpv_sys::{MpvApi, MpvHandle, MpvRenderContext};
 
@@ -230,13 +230,21 @@ impl Player {
             return true;
         }
         let target = g.load.target;
-        let end = ranges.iter().map(|r| g.rec_secs(r.1)).fold(f64::MIN, f64::max);
+        let end = ranges
+            .iter()
+            .map(|r| g.rec_secs(r.1))
+            .fold(f64::MIN, f64::max);
         let pos = unsafe { get_double(self.api, self.handle, "time-pos") }.map(|r| g.rec_secs(r));
         match pos {
             Some(p) if (p - target).abs() <= 1.5 => g.load.settled = true,
             Some(_) if end >= target + 1.0 => {
                 unsafe {
-                    set_property_runtime(self.api, self.handle, "time-pos", &g.raw_for(target).to_string());
+                    set_property_runtime(
+                        self.api,
+                        self.handle,
+                        "time-pos",
+                        &g.raw_for(target).to_string(),
+                    );
                 }
                 g.load.settled = true;
             }
@@ -286,7 +294,9 @@ impl Player {
             };
             // Inside what's downloaded (short of the end, still filling):
             // an ordinary, instant seek.
-            let cached = ranges.iter().any(|&(a, b)| target >= a && target <= b - 0.5);
+            let cached = ranges
+                .iter()
+                .any(|&(a, b)| target >= a && target <= b - 0.5);
             // Just past it: the download gets there in a moment, and `tick`
             // seeks once it has.
             let soon = ranges
@@ -297,7 +307,12 @@ impl Player {
             if cached {
                 g.load.settled = true;
                 unsafe {
-                    set_property_runtime(self.api, self.handle, "time-pos", &g.raw_for(target).to_string());
+                    set_property_runtime(
+                        self.api,
+                        self.handle,
+                        "time-pos",
+                        &g.raw_for(target).to_string(),
+                    );
                 }
             } else if soon {
                 g.load.settled = false;

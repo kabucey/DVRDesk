@@ -246,7 +246,10 @@ mod tests {
     fn plan_opens_a_slice_just_before_the_target() {
         let mut g = Growing::new(src());
         let url = g.plan(600.0, 0);
-        assert_eq!(url, format!("slice://{}@{}", g.offset_for(597.0), src().url));
+        assert_eq!(
+            url,
+            format!("slice://{}@{}", g.offset_for(597.0), src().url)
+        );
         assert_eq!(g.load.target, 600.0);
         // Near the start, from the very beginning.
         assert!(g.plan(1.0, 0).starts_with("slice://0@"));
@@ -261,7 +264,10 @@ mod tests {
         assert_eq!(g.raw_for(610.0), 27_400.0 + 610.0);
 
         // A slice opened after the 33-bit clock wrapped starts near zero.
-        let mut late = Growing::new(GrowingSource { first_pts: 95_000.0, ..src() });
+        let mut late = Growing::new(GrowingSource {
+            first_pts: 95_000.0,
+            ..src()
+        });
         late.plan(1000.0, 0);
         let raw = 95_000.0 + 998.0 - PTS_WRAP_SECS;
         assert!(!late.observe_start(raw));

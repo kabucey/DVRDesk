@@ -8,8 +8,8 @@ use egui::{Margin, RichText};
 
 use super::kit::{self, icon};
 use super::layout::{self, PaneState, WidthClass};
-use super::nav::{self, ListKey};
 use super::media_card;
+use super::nav::{self, ListKey};
 use super::Loaded;
 use crate::api::types::{Channel, Recording};
 use crate::theme::{self, palette};
@@ -411,7 +411,8 @@ pub fn show(
                 },
                 |ui, _active| match sel_rec {
                     Some(rec) => {
-                        let detail = super::recording_detail::show(ui, rec, server_url, file_checks);
+                        let detail =
+                            super::recording_detail::show(ui, rec, server_url, file_checks);
                         if detail.play {
                             detail_action.play = Some(rec.clone());
                         }
@@ -452,7 +453,9 @@ pub fn show(
             if detail_action.play.is_some() {
                 action.play = detail_action.play;
             }
-            action.toggle_watched = detail_action.toggle_watched.or(action.toggle_watched.take());
+            action.toggle_watched = detail_action
+                .toggle_watched
+                .or(action.toggle_watched.take());
             action.download = detail_action.download;
             action.file_info = detail_action.file_info;
             action.trash = detail_action.trash.or(action.trash.take());

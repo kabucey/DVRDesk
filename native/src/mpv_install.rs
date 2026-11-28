@@ -94,8 +94,12 @@ mod windows {
 
     async fn run(set: &impl Fn(InstallState)) -> Result<bool, String> {
         let dest = super::downloaded_libmpv_path().ok_or("No app data folder is available.")?;
-        let dir = dest.parent().expect("libmpv path has a parent").to_path_buf();
-        std::fs::create_dir_all(&dir).map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
+        let dir = dest
+            .parent()
+            .expect("libmpv path has a parent")
+            .to_path_buf();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Couldn't create {}: {e}", dir.display()))?;
 
         let client = reqwest::Client::builder()
             .user_agent("dvrdesk-native")
@@ -121,7 +125,9 @@ mod windows {
             .as_deref()
             .and_then(|d| d.strip_prefix("sha256:"))
             .map(str::to_ascii_lowercase)
-            .ok_or("GitHub didn't provide a checksum for the mpv download, so it can't be verified.")?;
+            .ok_or(
+                "GitHub didn't provide a checksum for the mpv download, so it can't be verified.",
+            )?;
 
         let archive = dir.join("mpv-dev.7z.part");
         let mut file = std::fs::File::create(&archive).map_err(|e| e.to_string())?;
@@ -135,7 +141,11 @@ mod windows {
         let total = resp.content_length().unwrap_or(asset.size);
         let mut done = 0u64;
         set(InstallState::Downloading { done, total });
-        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("Download failed: {e}"))? {
+        while let Some(chunk) = resp
+            .chunk()
+            .await
+            .map_err(|e| format!("Download failed: {e}"))?
+        {
             hasher.update(&chunk);
             file.write_all(&chunk).map_err(|e| e.to_string())?;
             done += chunk.len() as u64;
@@ -145,7 +155,10 @@ mod windows {
         let actual = format!("{:x}", hasher.finalize());
         if actual != expected {
             let _ = std::fs::remove_file(&archive);
-            return Err("The mpv download didn't match its published checksum, so it wasn't installed.".into());
+            return Err(
+                "The mpv download didn't match its published checksum, so it wasn't installed."
+                    .into(),
+            );
         }
 
         set(InstallState::Extracting);
@@ -156,11 +169,20 @@ mod windows {
             .map_err(|e| e.to_string())??;
         let _ = std::fs::remove_file(&archive);
         std::fs::rename(&tmp, &dest).map_err(|e| format!("Couldn't save libmpv: {e}"))?;
-        crate::logline!("mpv install: installed {} from {}", dest.display(), asset.name);
+        crate::logline!(
+            "mpv install: installed {} from {}",
+            dest.display(),
+            asset.name
+        );
 
         // libmpv-2.dll hard-links vulkan-1.dll, which GPU drivers install.
         let vulkan_missing = std::env::var("SystemRoot")
-            .map(|root| !std::path::Path::new(&root).join("System32").join("vulkan-1.dll").is_file())
+            .map(|root| {
+                !std::path::Path::new(&root)
+                    .join("System32")
+                    .join("vulkan-1.dll")
+                    .is_file()
+            })
             .unwrap_or(false);
         Ok(vulkan_missing)
     }

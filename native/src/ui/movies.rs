@@ -184,9 +184,7 @@ pub fn show(
         .filter(|m| !state.unwatched_only || !m.watched)
         .collect();
     match state.sort {
-        MovieSortField::Title => {
-            visible_movies.sort_by_key(|m| m.title.to_lowercase())
-        }
+        MovieSortField::Title => visible_movies.sort_by_key(|m| m.title.to_lowercase()),
         MovieSortField::Id => visible_movies.sort_by(|a, b| a.id.cmp(&b.id)),
         MovieSortField::DateAdded => visible_movies.sort_by_key(|m| m.created_at),
         MovieSortField::DateUpdated => visible_movies.sort_by_key(|m| m.updated_at),
@@ -335,7 +333,10 @@ pub fn show(
                                             is_selected,
                                             &extras,
                                         );
-                                        nav::scroll_if_moved(&card.response, scroll_now && is_selected);
+                                        nav::scroll_if_moved(
+                                            &card.response,
+                                            scroll_now && is_selected,
+                                        );
                                         let mut a = action.borrow_mut();
                                         if card.double_clicked {
                                             a.play = Some((*m).clone());
@@ -364,13 +365,8 @@ pub fn show(
         |ui, active| match selected_movie {
             Some(m) => {
                 let key = if active { detail_key } else { None };
-                let detail = super::recording_detail::show_with_keys(
-                    ui,
-                    m,
-                    server_url,
-                    file_checks,
-                    key,
-                );
+                let detail =
+                    super::recording_detail::show_with_keys(ui, m, server_url, file_checks, key);
                 let mut a = action.borrow_mut();
                 if detail.play {
                     a.play = Some(m.clone());

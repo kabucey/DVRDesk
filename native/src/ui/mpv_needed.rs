@@ -87,7 +87,11 @@ fn body(ui: &mut egui::Ui, state: &mut MpvNeededState, action: &mut MpvNeededAct
                 ui.add_space(4.0);
             }
             ui.horizontal(|ui| {
-                let label = if current.is_some() { "Try again" } else { "Download mpv" };
+                let label = if current.is_some() {
+                    "Try again"
+                } else {
+                    "Download mpv"
+                };
                 if kit::primary_button(ui, Some(kit::icon::DOWNLOAD), label).clicked() {
                     action.start_download = true;
                 }
@@ -103,7 +107,11 @@ fn body(ui: &mut egui::Ui, state: &mut MpvNeededState, action: &mut MpvNeededAct
             });
         }
         Some(InstallState::Downloading { done, total }) => {
-            let fraction = if total > 0 { done as f32 / total as f32 } else { 0.0 };
+            let fraction = if total > 0 {
+                done as f32 / total as f32
+            } else {
+                0.0
+            };
             ui.add(egui::ProgressBar::new(fraction).text(format!(
                 "Downloading… {:.1} of {:.1} MB",
                 done as f64 / 1_048_576.0,
@@ -117,10 +125,7 @@ fn body(ui: &mut egui::Ui, state: &mut MpvNeededState, action: &mut MpvNeededAct
             });
         }
         Some(InstallState::Done { vulkan_missing }) => {
-            ui.colored_label(
-                p.ok,
-                "mpv is installed. Restart DVRDesk to start using it.",
-            );
+            ui.colored_label(p.ok, "mpv is installed. Restart DVRDesk to start using it.");
             if vulkan_missing {
                 ui.colored_label(
                     p.warn,

@@ -320,24 +320,34 @@ const SERVICE_EXE: &str = "guide-history-service";
 /// sibling source tree's own build output.
 fn bundled_service_binary() -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
-    if let Some(dir) = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf)) {
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+    {
         candidates.push(dir.join(SERVICE_EXE));
     }
     #[cfg(target_os = "linux")]
     candidates.push(PathBuf::from("/usr/lib/dvrdesk-native").join(SERVICE_EXE));
     #[cfg(debug_assertions)]
     {
-        let src = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../guide-history-service/target"));
+        let src = PathBuf::from(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../guide-history-service/target"
+        ));
         candidates.push(src.join("release").join(SERVICE_EXE));
         candidates.push(src.join("debug").join(SERVICE_EXE));
     }
-    candidates.iter().find(|p| p.is_file()).cloned().ok_or_else(|| {
-        format!(
+    candidates
+        .iter()
+        .find(|p| p.is_file())
+        .cloned()
+        .ok_or_else(|| {
+            format!(
             "The guide history service isn't included with this copy of DVRDesk (looked in {}). \
              Reinstall DVRDesk Native from its release download.",
             candidates.iter().map(|p| p.display().to_string()).collect::<Vec<_>>().join(", ")
         )
-    })
+        })
 }
 
 // --- Transfer -------------------------------------------------------------
@@ -801,16 +811,28 @@ mod windows_local {
         let launcher = encode(&launcher_script(&elevated));
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let output = tokio::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &launcher])
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-EncodedCommand",
+                &launcher,
+            ])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
             .await
             .map_err(|e| format!("Failed to run PowerShell: {e}"))?;
         if output.status.code() == Some(1223) {
-            return Err("Administrator permission is needed to install the service, and it was declined.".into());
+            return Err(
+                "Administrator permission is needed to install the service, and it was declined."
+                    .into(),
+            );
         }
         let result_path = std::env::var("ProgramData")
-            .map(|d| std::path::PathBuf::from(d).join("DVRDesk").join("ghs-result.txt"))
+            .map(|d| {
+                std::path::PathBuf::from(d)
+                    .join("DVRDesk")
+                    .join("ghs-result.txt")
+            })
             .map_err(|_| "ProgramData isn't set".to_string())?;
         let result = std::fs::read_to_string(&result_path).unwrap_or_default();
         match result.trim().strip_prefix(&token) {
@@ -858,7 +880,10 @@ mod tests {
     fn windows_scripts_render() {
         let target = DeployTarget::new_local("t".into(), "http://192.168.1.50:8089".into());
         let install = elevated_script(
-            &install_script(&target, "C:\\Users\\Jo O'Neil\\DVRDesk\\guide-history-service.exe"),
+            &install_script(
+                &target,
+                "C:\\Users\\Jo O'Neil\\DVRDesk\\guide-history-service.exe",
+            ),
             "abc123",
         );
         assert!(install.contains("'C:\\Users\\Jo O''Neil\\DVRDesk\\guide-history-service.exe'"));
@@ -872,6 +897,10 @@ mod tests {
         }
         // The launcher is itself passed encoded on the command line, which
         // Windows caps at 32,767 characters.
-        assert!(encode(&launcher).len() < 30_000, "launcher too long: {}", encode(&launcher).len());
+        assert!(
+            encode(&launcher).len() < 30_000,
+            "launcher too long: {}",
+            encode(&launcher).len()
+        );
     }
 }

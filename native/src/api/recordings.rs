@@ -327,7 +327,11 @@ pub async fn resolve_in_progress_stream(
 /// (first timestamp, size in bytes, duration) of a recording's file, from
 /// the DVR's ffprobe of it (`/dvr/files/{id}/mediainfo.json`).
 async fn fetch_media_info(server_url: &str, recording_id: &str) -> Result<(f64, u64, f64), String> {
-    let text = fetch_text(server_url, &format!("/dvr/files/{recording_id}/mediainfo.json")).await?;
+    let text = fetch_text(
+        server_url,
+        &format!("/dvr/files/{recording_id}/mediainfo.json"),
+    )
+    .await?;
     let v: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("Failed to parse media info: {e}"))?;
     let format = v.get("format").ok_or("media info has no format")?;

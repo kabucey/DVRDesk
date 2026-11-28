@@ -2,11 +2,9 @@
 //! reads colors and radii from `theme::palette()`, so screens never hardcode
 //! them.
 
-
-
 use egui::{
-    pos2, vec2, Align, Align2, Color32, FontId, Layout, Margin, Painter, Rect, Response,
-    RichText, Sense, Stroke, TextStyle, Ui, WidgetInfo, WidgetType,
+    pos2, vec2, Align, Align2, Color32, FontId, Layout, Margin, Painter, Rect, Response, RichText,
+    Sense, Stroke, TextStyle, Ui, WidgetInfo, WidgetType,
 };
 
 use super::layout;
@@ -19,9 +17,9 @@ use crate::theme::{self, palette};
 pub mod icon {
     pub const PLAY: &str = "\u{F040A}"; // nf-md-play
     pub const PAUSE: &str = "\u{F03E4}"; // nf-md-pause
-    // Plain rewind/fast-forward rather than the numbered variants: the skip
-    // intervals are user-configurable, and the player prints the seconds
-    // beside the glyph, so a baked-in "10"/"30" would contradict it.
+                                         // Plain rewind/fast-forward rather than the numbered variants: the skip
+                                         // intervals are user-configurable, and the player prints the seconds
+                                         // beside the glyph, so a baked-in "10"/"30" would contradict it.
     pub const SKIP_BACK: &str = "\u{F045F}"; // nf-md-rewind
     pub const SKIP_FORWARD: &str = "\u{F0211}"; // nf-md-fast_forward
     pub const CLOSE: &str = "\u{F0156}"; // nf-md-close
@@ -94,15 +92,11 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tooltip: &str) -> Response {
             } else {
                 p.raised
             };
-            ui.painter()
-                .rect_filled(rect, theme::small_radius(), fill);
+            ui.painter().rect_filled(rect, theme::small_radius(), fill);
         }
         if resp.has_focus() {
-            ui.painter().rect_stroke(
-                rect,
-                theme::small_radius(),
-                Stroke::new(1.0_f32, p.accent),
-            );
+            ui.painter()
+                .rect_stroke(rect, theme::small_radius(), Stroke::new(1.0_f32, p.accent));
         }
         let color = if !ui.is_enabled() {
             p.fg_muted
@@ -199,7 +193,8 @@ pub fn page_header(ui: &mut Ui, title: &str, right_side: impl FnOnce(&mut Ui)) {
                 })
                 .inner
             };
-            ui.ctx().data_mut(|d| d.insert_temp(memo_id, measured.max(0.0)));
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(memo_id, measured.max(0.0)));
         });
     rule(ui);
 }
@@ -213,7 +208,11 @@ fn rule(ui: &mut Ui) {
 /// 14pt bold section heading.
 pub fn section(ui: &mut Ui, text: &str) {
     ui.add_space(8.0);
-    ui.label(RichText::new(text).font(theme::bold(14.0)).color(palette().fg));
+    ui.label(
+        RichText::new(text)
+            .font(theme::bold(14.0))
+            .color(palette().fg),
+    );
     ui.add_space(2.0);
 }
 
@@ -273,7 +272,9 @@ pub fn select_row_status(
     let p = palette();
     let (rect, resp) =
         ui.allocate_exact_size(vec2(ui.available_width(), ROW_HEIGHT), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), selected, text));
+    resp.widget_info(|| {
+        WidgetInfo::selected(WidgetType::SelectableLabel, ui.is_enabled(), selected, text)
+    });
     if !ui.is_rect_visible(rect) {
         return resp;
     }
@@ -379,7 +380,10 @@ mod tests {
         let w = memo.expect("controls width remembered");
         assert!((190.0..=230.0).contains(&w), "measured {w}");
         let (_, narrow_h) = run_header(300.0, "A rather long page title");
-        assert!(narrow_h > wide_h + 20.0, "narrow {narrow_h} vs wide {wide_h}");
+        assert!(
+            narrow_h > wide_h + 20.0,
+            "narrow {narrow_h} vs wide {wide_h}"
+        );
     }
 }
 
@@ -414,7 +418,10 @@ pub fn sort_menu<F: Copy + PartialEq>(
             }
         }
         ui.separator();
-        for (o, name) in [(SortOrder::Asc, "Ascending"), (SortOrder::Desc, "Descending")] {
+        for (o, name) in [
+            (SortOrder::Asc, "Ascending"),
+            (SortOrder::Desc, "Descending"),
+        ] {
             if ui.selectable_label(*order == o, name).clicked() {
                 if *order != o {
                     *order = o;

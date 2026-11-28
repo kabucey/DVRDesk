@@ -10,8 +10,8 @@ use egui::Margin;
 
 use super::kit::{self, icon};
 use super::layout::{self, PaneState};
-use super::nav::{self, ListKey};
 use super::media_card;
+use super::nav::{self, ListKey};
 use super::Loaded;
 use crate::api::collections::LibraryCollection;
 use crate::api::types::Show;
@@ -267,7 +267,9 @@ fn detail_pane(
         Some(s) => s,
         None => {
             match shows_state {
-                Loaded::Err(e) if shows_collection_id.as_deref() == Some(collection.id.as_str()) => {
+                Loaded::Err(e)
+                    if shows_collection_id.as_deref() == Some(collection.id.as_str()) =>
+                {
                     media_card::load_error(ui, "shows", e)
                 }
                 _ => media_card::loading(ui, "shows"),
@@ -295,7 +297,11 @@ fn detail_pane(
                 let meta = [format!(
                     "{} {}",
                     s.episode_count,
-                    if s.episode_count == 1 { "episode" } else { "episodes" }
+                    if s.episode_count == 1 {
+                        "episode"
+                    } else {
+                        "episodes"
+                    }
                 )];
                 let out = media_card::media_row(
                     ui,

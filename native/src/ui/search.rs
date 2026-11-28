@@ -22,9 +22,9 @@ use egui::RichText;
 use super::kit::{self, icon};
 use super::nav::{self, ListKey};
 use super::Loaded;
-use crate::theme::{self, palette};
 use crate::api::types::{Recording, Show, Video};
 use crate::screen::Screen;
+use crate::theme::{self, palette};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchType {
@@ -663,11 +663,7 @@ pub fn show(
                     .map_or(results.len(), |n| i + n);
                 ui.horizontal(|ui| {
                     kit::section(ui, kind.heading());
-                    ui.label(
-                        RichText::new((end - i).to_string())
-                            .small()
-                            .color(p.fg_dim),
-                    );
+                    ui.label(RichText::new((end - i).to_string()).small().color(p.fg_dim));
                 });
                 for (idx, r) in results.iter().enumerate().take(end).skip(i) {
                     let is_cur = cursor == Some(idx);

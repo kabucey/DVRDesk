@@ -234,8 +234,16 @@ fn sorted_episodes(
         .collect();
     match sort {
         EpisodeSortField::Title => visible.sort_by(|a, b| {
-            let ak = a.episode_title.as_deref().unwrap_or(&a.title).to_lowercase();
-            let bk = b.episode_title.as_deref().unwrap_or(&b.title).to_lowercase();
+            let ak = a
+                .episode_title
+                .as_deref()
+                .unwrap_or(&a.title)
+                .to_lowercase();
+            let bk = b
+                .episode_title
+                .as_deref()
+                .unwrap_or(&b.title)
+                .to_lowercase();
             ak.cmp(&bk)
         }),
         EpisodeSortField::Id => visible.sort_by(|a, b| a.id.cmp(&b.id)),
@@ -292,9 +300,7 @@ pub fn show(
 
     let mut sorted_shows: Vec<&Show> = shows.iter().collect();
     match state.show_sort {
-        ShowSortField::Title => {
-            sorted_shows.sort_by_key(|s| s.name.to_lowercase())
-        }
+        ShowSortField::Title => sorted_shows.sort_by_key(|s| s.name.to_lowercase()),
         ShowSortField::Id => sorted_shows.sort_by(|a, b| a.id.cmp(&b.id)),
         ShowSortField::DateAdded => sorted_shows.sort_by_key(|s| s.created_at),
         ShowSortField::DateUpdated => sorted_shows.sort_by_key(|s| s.updated_at),
@@ -407,7 +413,8 @@ pub fn show(
                     let shown_now = sorted_shows.len().min(state.visible_shows);
                     if nav::apply_move(&mut idx, shown_now, movement, state.show_page) {
                         if let Some(i) = idx {
-                            action.new_screen = Some(show_screen(&sorted_shows[i].id, None, filter));
+                            action.new_screen =
+                                Some(show_screen(&sorted_shows[i].id, None, filter));
                             state.pending_scroll = true;
                         }
                     }
@@ -416,14 +423,17 @@ pub fn show(
         } else if selected_episode.is_some() {
             match key.as_list() {
                 ListKey::Back => {
-                    action.new_screen =
-                        show_id.map(|sid| show_screen(sid, None, filter));
+                    action.new_screen = show_id.map(|sid| show_screen(sid, None, filter));
                 }
                 k => detail_key = Some(k),
             }
         } else if matches!(ep_status, EpStatus::Ready) {
             let multi = state.eps.cols > 1;
-            let k = if multi { key } else { GridKey::Other(key.as_list()) };
+            let k = if multi {
+                key
+            } else {
+                GridKey::Other(key.as_list())
+            };
             let cols = state.eps.cols.max(1);
             let page = cols * state.eps.rows.max(1);
             let cursor_ep: Option<&Recording> =
@@ -458,8 +468,13 @@ pub fn show(
                     }
                 }
                 movement => {
-                    let next =
-                        media_card::grid_move(state.eps.cursor, visible.len(), cols, page, movement);
+                    let next = media_card::grid_move(
+                        state.eps.cursor,
+                        visible.len(),
+                        cols,
+                        page,
+                        movement,
+                    );
                     if next != state.eps.cursor {
                         state.eps.cursor = next;
                         scroll_ep = true;
@@ -500,7 +515,11 @@ pub fn show(
             ui.horizontal(|ui| {
                 ui.set_min_height(28.0);
                 ui.add_space(12.0);
-                ui.label(RichText::new("Shows").font(theme::bold(14.0)).color(palette().fg));
+                ui.label(
+                    RichText::new("Shows")
+                        .font(theme::bold(14.0))
+                        .color(palette().fg),
+                );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(4.0);
                     if kit::sort_menu(
@@ -516,7 +535,11 @@ pub fn show(
                     }
                 });
             });
-            page_rows.set(((ui.available_height() / 36.0).floor() as usize).saturating_sub(1).max(1));
+            page_rows.set(
+                ((ui.available_height() / 36.0).floor() as usize)
+                    .saturating_sub(1)
+                    .max(1),
+            );
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
@@ -524,11 +547,11 @@ pub fn show(
                     for s in sorted_shows.iter().take(visible_shows) {
                         let is_selected = show_id == Some(s.id.as_str());
                         let count = s.episode_count.to_string();
-                        let r = kit::select_row_active(ui, is_selected, active, &s.name, Some(&count));
+                        let r =
+                            kit::select_row_active(ui, is_selected, active, &s.name, Some(&count));
                         nav::scroll_if_moved(&r, scroll_show && is_selected);
                         if r.clicked() {
-                            action.borrow_mut().new_screen =
-                                Some(show_screen(&s.id, None, filter));
+                            action.borrow_mut().new_screen = Some(show_screen(&s.id, None, filter));
                             open_req.set(true);
                         }
                     }
@@ -752,7 +775,13 @@ fn show_episodes(
     }
 
     egui::Frame::none().inner_margin(pad).show(ui, |ui| {
-        let file_statuses = scan_files(ui, visible, ec.server_url, ec.file_checks, &mut eps.selection);
+        let file_statuses = scan_files(
+            ui,
+            visible,
+            ec.server_url,
+            ec.file_checks,
+            &mut eps.selection,
+        );
         selection_bar(ui, visible, &mut eps.selection, &mut action.borrow_mut());
         ui.add_space(6.0);
 
@@ -864,7 +893,12 @@ fn show_summary(ui: &mut egui::Ui, show: &Show, server_url: &str) {
     };
     if ui.available_width() >= 420.0 {
         ui.horizontal(|ui| {
-            super::thumb::show_max_width(ui, server_url, show.image_url.as_deref(), IMAGE_COL_WIDTH);
+            super::thumb::show_max_width(
+                ui,
+                server_url,
+                show.image_url.as_deref(),
+                IMAGE_COL_WIDTH,
+            );
             summary(ui);
         });
     } else {

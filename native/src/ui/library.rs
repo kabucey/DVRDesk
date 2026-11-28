@@ -15,8 +15,8 @@ use egui::{Margin, RichText};
 
 use super::kit::{self, icon};
 use super::layout::{self, PaneState, WidthClass};
-use super::nav::{self, ListKey};
 use super::media_card;
+use super::nav::{self, ListKey};
 use super::{Loaded, SortOrder};
 use crate::api::types::{Video, VideoGroup};
 use crate::screen::Screen;
@@ -157,9 +157,7 @@ pub fn show(
 
     let mut sorted_groups: Vec<&VideoGroup> = groups.iter().collect();
     match state.group_sort {
-        GroupSortField::Title => {
-            sorted_groups.sort_by_key(|a| a.name.to_lowercase())
-        }
+        GroupSortField::Title => sorted_groups.sort_by_key(|a| a.name.to_lowercase()),
         GroupSortField::Id => sorted_groups.sort_by(|a, b| a.id.cmp(&b.id)),
         GroupSortField::DateAdded => sorted_groups.sort_by_key(|g| g.created_at),
         GroupSortField::VideoCount => sorted_groups.sort_by_key(|g| g.video_count),
@@ -167,15 +165,19 @@ pub fn show(
     if state.group_sort_order == SortOrder::Desc {
         sorted_groups.reverse();
     }
-    let visible_groups: Vec<&VideoGroup> =
-        sorted_groups.iter().copied().take(state.visible_groups).collect();
+    let visible_groups: Vec<&VideoGroup> = sorted_groups
+        .iter()
+        .copied()
+        .take(state.visible_groups)
+        .collect();
 
     // Videos of the routed group, sorted (None while loading / stale).
     let loaded_videos: Option<&Vec<Video>> = match (&state.videos, group_id) {
         (Loaded::Ready(v), Some(gid)) if state.videos_group_id.as_deref() == Some(gid) => Some(v),
         _ => None,
     };
-    let mut sorted_videos: Vec<&Video> = loaded_videos.map_or_else(Vec::new, |v| v.iter().collect());
+    let mut sorted_videos: Vec<&Video> =
+        loaded_videos.map_or_else(Vec::new, |v| v.iter().collect());
     match state.video_sort {
         VideoSortField::Title => sorted_videos.sort_by(|a, b| {
             let at = a.video_title.as_deref().unwrap_or(&a.title).to_lowercase();
@@ -571,4 +573,3 @@ pub fn show(
 
     action
 }
-

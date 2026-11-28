@@ -50,7 +50,11 @@ const fn hex(v: u32) -> Color32 {
 
 /// Per-channel sRGB blend, `t` = 0 gives `a`, 1 gives `b`.
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
-    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
+    let f = |x: u8, y: u8| {
+        (x as f32 + (y as f32 - x as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
@@ -399,7 +403,11 @@ fn build_style(p: &Palette) -> Style {
     let r = Rounding::same(p.radius);
     let rs = Rounding::same(small_of(p.radius));
 
-    let mut v = if p.dark { Visuals::dark() } else { Visuals::light() };
+    let mut v = if p.dark {
+        Visuals::dark()
+    } else {
+        Visuals::light()
+    };
     v.dark_mode = p.dark;
     v.override_text_color = None;
     v.panel_fill = p.bg;
@@ -527,11 +535,15 @@ fn build_fonts() -> FontDefinitions {
     }
     fonts.font_data.insert(
         "nf-regular".into(),
-        FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNerdFont-Regular.ttf")),
+        FontData::from_static(include_bytes!(
+            "../assets/fonts/JetBrainsMonoNerdFont-Regular.ttf"
+        )),
     );
     fonts.font_data.insert(
         "nf-bold".into(),
-        FontData::from_static(include_bytes!("../assets/fonts/JetBrainsMonoNerdFont-Bold.ttf")),
+        FontData::from_static(include_bytes!(
+            "../assets/fonts/JetBrainsMonoNerdFont-Bold.ttf"
+        )),
     );
     regular.push("nf-regular".into());
     bold_list.push("nf-bold".into());
@@ -592,7 +604,8 @@ magenta = "#a8a9eb"
 
     #[test]
     fn missing_keys_fall_back() {
-        let p = Palette::from_colors_toml("background = \"#101010\"\nforeground = \"#eeeeee\"\n", 0.0);
+        let p =
+            Palette::from_colors_toml("background = \"#101010\"\nforeground = \"#eeeeee\"\n", 0.0);
         let f = Palette::fallback(true);
         assert!(p.dark);
         assert_eq!(p.bg, Color32::from_rgb(0x10, 0x10, 0x10));

@@ -11,11 +11,11 @@ use std::collections::{HashMap, HashSet};
 use super::guide_dialog::{DialogAction, RecordDialogState};
 use super::layout::{self, WidthClass};
 use super::{kit, nav, Loaded};
-use egui::RichText;
-use crate::theme::{self, mix, palette};
 use crate::api::guide::{GuideProgram, Job, ProgramStatus, Rule};
 use crate::api::types::Channel;
 use crate::channel_genres::{ChannelGenres, Genre};
+use crate::theme::{self, mix, palette};
+use egui::RichText;
 
 /// How far back the optional history service is asked to cover — matches
 /// the grid's own forward window so scrolling feels roughly symmetric
@@ -140,9 +140,12 @@ fn key_to_guide(key: egui::Key) -> Option<GuideKey> {
 
 fn classify_guide(ev: &egui::Event, held: egui::Modifiers) -> Option<GuideKey> {
     match ev {
-        egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => {
-            key_to_guide(*key)
-        }
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none() => key_to_guide(*key),
         egui::Event::Text(t) if !held.ctrl && !held.alt && !held.command => text_to_guide(t),
         _ => None,
     }
@@ -155,7 +158,10 @@ fn guide_key(ctx: &egui::Context) -> Option<GuideKey> {
     }
     let key = ctx.input_mut(|i| {
         let held = i.modifiers;
-        let idx = i.events.iter().position(|e| classify_guide(e, held).is_some())?;
+        let idx = i
+            .events
+            .iter()
+            .position(|e| classify_guide(e, held).is_some())?;
         let ev = i.events.remove(idx);
         classify_guide(&ev, held)
     })?;
@@ -662,13 +668,9 @@ fn search_controls(
     });
     if has_matches {
         ui.label(
-            RichText::new(format!(
-                "{} of {}",
-                match_pos.0 + 1,
-                match_pos.1
-            ))
-            .small()
-            .color(p.fg_dim),
+            RichText::new(format!("{} of {}", match_pos.0 + 1, match_pos.1))
+                .small()
+                .color(p.fg_dim),
         );
     }
     if no_match {
@@ -835,8 +837,11 @@ pub fn show(
                 day += 1;
             }
         });
-        let mut combo = egui::ComboBox::from_id_salt("live_guide_day")
-            .selected_text(format!("{}  {}", kit::icon::CALENDAR, day_label(day)));
+        let mut combo = egui::ComboBox::from_id_salt("live_guide_day").selected_text(format!(
+            "{}  {}",
+            kit::icon::CALENDAR,
+            day_label(day)
+        ));
         if compact {
             combo = combo.width(96.0);
         }
@@ -882,14 +887,34 @@ pub fn show(
             }
         } else {
             ui.add_space(12.0);
-            let width = if class == WidthClass::Wide { 200.0 } else { 150.0 };
-            search_controls(ui, &mut state.search, match_pos, state.search_no_match, Some(width), focus_search, &mut out);
+            let width = if class == WidthClass::Wide {
+                200.0
+            } else {
+                150.0
+            };
+            search_controls(
+                ui,
+                &mut state.search,
+                match_pos,
+                state.search_no_match,
+                Some(width),
+                focus_search,
+                &mut out,
+            );
         }
     });
     if compact && (search_open || !state.search.is_empty() || state.search_no_match) {
         ui.horizontal(|ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                search_controls(ui, &mut state.search, match_pos, state.search_no_match, None, focus_search || out.focus, &mut out);
+                search_controls(
+                    ui,
+                    &mut state.search,
+                    match_pos,
+                    state.search_no_match,
+                    None,
+                    focus_search || out.focus,
+                    &mut out,
+                );
             });
         });
         ui.add_space(4.0);
@@ -1219,8 +1244,7 @@ pub fn show(
             // clamped while little was loaded) — just redo "Now" against
             // the new origin. Otherwise the user has scrolled: keep their
             // time in view.
-            let prev_now_x =
-                ((hour_align(focus) - prev_origin) as f32 / 60.0 * ppm).max(0.0);
+            let prev_now_x = ((hour_align(focus) - prev_origin) as f32 / 60.0 * ppm).max(0.0);
             if (prev_offset_x - prev_now_x).abs() < 1.0 {
                 state.scrolled_to_now = false;
             } else {
@@ -1348,7 +1372,10 @@ pub fn show(
         let default_time = day_start(state.day).unwrap_or(now);
         let page = ((((ui.available_height() - RULER_HEIGHT) / ROW_HEIGHT) as isize) - 1).max(1);
         let existing = state.cursor;
-        let mut cur = existing.unwrap_or(GuideCursor { row: 0, time: default_time });
+        let mut cur = existing.unwrap_or(GuideCursor {
+            row: 0,
+            time: default_time,
+        });
         let mut reveal = Reveal::None;
         let moving = matches!(
             k,
@@ -1405,9 +1432,9 @@ pub fn show(
         }
     }
     let cursor_prog: Option<(usize, usize)> = if guide_ready {
-        state.cursor.and_then(|c| {
-            program_at(row_progs.get(c.row)?, c.time).map(|i| (c.row, i))
-        })
+        state
+            .cursor
+            .and_then(|c| program_at(row_progs.get(c.row)?, c.time).map(|i| (c.row, i)))
     } else {
         None
     };
@@ -1427,13 +1454,19 @@ pub fn show(
             .horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 // Corner above the channel column.
-                let (corner, _) = ui.allocate_exact_size(
-                    egui::vec2(col_w, RULER_HEIGHT),
-                    egui::Sense::hover(),
-                );
+                let (corner, _) =
+                    ui.allocate_exact_size(egui::vec2(col_w, RULER_HEIGHT), egui::Sense::hover());
                 ui.painter().rect_filled(corner, 0.0, p.surface);
-                ui.painter().hline(corner.x_range(), corner.bottom() - 0.5, egui::Stroke::new(1.0_f32, p.border));
-                ui.painter().vline(corner.right() - 0.5, corner.y_range(), egui::Stroke::new(1.0_f32, p.border));
+                ui.painter().hline(
+                    corner.x_range(),
+                    corner.bottom() - 0.5,
+                    egui::Stroke::new(1.0_f32, p.border),
+                );
+                ui.painter().vline(
+                    corner.right() - 0.5,
+                    corner.y_range(),
+                    egui::Stroke::new(1.0_f32, p.border),
+                );
                 ui.allocate_painter(
                     egui::vec2(ui.available_width(), RULER_HEIGHT),
                     egui::Sense::hover(),
@@ -1967,27 +2000,31 @@ pub fn show(
         if enter {
             chosen = Some(LiveAction::Play(choice.channel.clone()));
         }
-        egui::Window::new(RichText::new(&choice.title).font(theme::bold(14.0)).color(p.fg))
-            .id(egui::Id::new(("live_play_choice", &choice.file_id)))
-            .collapsible(false)
-            .resizable(false)
-            .default_pos(grid_center)
-            .pivot(egui::Align2::CENTER_CENTER)
-            .open(&mut open)
-            .show(ui.ctx(), |ui| {
-                ui.label("This is being recorded right now. What do you want to watch?");
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if kit::primary_button(ui, Some(kit::icon::LIVE), "Watch live").clicked() {
-                        chosen = Some(LiveAction::Play(choice.channel.clone()));
-                    }
-                    if kit::button(ui, Some(kit::icon::PLAY), "Play recording").clicked() {
-                        chosen = Some(LiveAction::PlayRecording {
-                            file_id: choice.file_id.clone(),
-                        });
-                    }
-                });
+        egui::Window::new(
+            RichText::new(&choice.title)
+                .font(theme::bold(14.0))
+                .color(p.fg),
+        )
+        .id(egui::Id::new(("live_play_choice", &choice.file_id)))
+        .collapsible(false)
+        .resizable(false)
+        .default_pos(grid_center)
+        .pivot(egui::Align2::CENTER_CENTER)
+        .open(&mut open)
+        .show(ui.ctx(), |ui| {
+            ui.label("This is being recorded right now. What do you want to watch?");
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                if kit::primary_button(ui, Some(kit::icon::LIVE), "Watch live").clicked() {
+                    chosen = Some(LiveAction::Play(choice.channel.clone()));
+                }
+                if kit::button(ui, Some(kit::icon::PLAY), "Play recording").clicked() {
+                    chosen = Some(LiveAction::PlayRecording {
+                        file_id: choice.file_id.clone(),
+                    });
+                }
             });
+        });
         if let Some(chosen) = chosen {
             action = chosen;
             state.play_choice = None;
@@ -2089,7 +2126,10 @@ mod cursor_tests {
         assert_eq!(t("}"), Some(GuideKey::Day(1)));
         assert_eq!(t("{"), Some(GuideKey::Day(-1)));
         assert_eq!(t("x"), None);
-        let ctrl = egui::Modifiers { ctrl: true, ..Default::default() };
+        let ctrl = egui::Modifiers {
+            ctrl: true,
+            ..Default::default()
+        };
         assert_eq!(classify_guide(&egui::Event::Text("j".into()), ctrl), None);
     }
 

@@ -74,7 +74,11 @@ pub fn show(ui: &mut egui::Ui, server_url: &str, downloads: &Downloads) -> Downl
                     action.remove = Some(id.clone());
                     // Land on a neighbour so the cursor doesn't vanish.
                     let c = cursor.unwrap_or(0);
-                    let next = if c + 1 < entries.len() { c + 1 } else { c.saturating_sub(1) };
+                    let next = if c + 1 < entries.len() {
+                        c + 1
+                    } else {
+                        c.saturating_sub(1)
+                    };
                     cursor = (entries.len() > 1).then_some(next);
                 }
                 _ => {}
@@ -103,12 +107,20 @@ pub fn show(ui: &mut egui::Ui, server_url: &str, downloads: &Downloads) -> Downl
                 let is_done = matches!(status, Status::Done(_));
                 let wide_buttons = !compact && ui.available_width() >= 560.0;
                 let frame = egui::Frame::none()
-                    .fill(if is_cur { p.selection } else { egui::Color32::TRANSPARENT })
+                    .fill(if is_cur {
+                        p.selection
+                    } else {
+                        egui::Color32::TRANSPARENT
+                    })
                     .inner_margin(egui::Margin::symmetric(8.0, 4.0))
                     .show(ui, |ui| {
                         let outer_w = ui.available_width();
                         let bg = super::row_background(ui);
-                        let info_w = if wide_buttons { (outer_w - 250.0).max(160.0) } else { outer_w };
+                        let info_w = if wide_buttons {
+                            (outer_w - 250.0).max(160.0)
+                        } else {
+                            outer_w
+                        };
                         let thumb_size = if wide_buttons {
                             egui::vec2(96.0, 54.0)
                         } else {
@@ -134,13 +146,19 @@ pub fn show(ui: &mut egui::Ui, server_url: &str, downloads: &Downloads) -> Downl
                                     );
                                     if let Some(sub) = &record.subtitle {
                                         ui.add(
-                                            egui::Label::new(RichText::new(sub).small().color(p.fg_dim))
-                                                .truncate(),
+                                            egui::Label::new(
+                                                RichText::new(sub).small().color(p.fg_dim),
+                                            )
+                                            .truncate(),
                                         );
                                     }
                                     status_line(ui, status);
                                     if wide_buttons {
-                                        progress_bar(ui, status, 240.0_f32.min(ui.available_width()));
+                                        progress_bar(
+                                            ui,
+                                            status,
+                                            240.0_f32.min(ui.available_width()),
+                                        );
                                     }
                                 });
                             });
@@ -150,7 +168,8 @@ pub fn show(ui: &mut egui::Ui, server_url: &str, downloads: &Downloads) -> Downl
                         });
 
                         if is_done {
-                            let resp = super::row_click(ui, bg, info.response.rect, ("download_row", id));
+                            let resp =
+                                super::row_click(ui, bg, info.response.rect, ("download_row", id));
                             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             if resp.double_clicked() {
                                 action.play = Some(id.clone());
@@ -169,7 +188,8 @@ pub fn show(ui: &mut egui::Ui, server_url: &str, downloads: &Downloads) -> Downl
                                 && kit::button(ui, Some(icon::PLAY), "Resume").clicked()
                             {
                                 action.resume = Some((id.clone(), record.clone()));
-                            } else if is_done && kit::button(ui, Some(icon::PLAY), "Play").clicked() {
+                            } else if is_done && kit::button(ui, Some(icon::PLAY), "Play").clicked()
+                            {
                                 action.play = Some(id.clone());
                             }
                         };
@@ -205,12 +225,13 @@ pub fn show(ui: &mut egui::Ui, server_url: &str, downloads: &Downloads) -> Downl
             }
         });
 
-    ui.ctx().data_mut(|d| match cursor.and_then(|c| entries.get(c)) {
-        Some((id, _, _)) => d.insert_temp(cursor_key, id.clone()),
-        None => {
-            d.remove_temp::<String>(cursor_key);
-        }
-    });
+    ui.ctx()
+        .data_mut(|d| match cursor.and_then(|c| entries.get(c)) {
+            Some((id, _, _)) => d.insert_temp(cursor_key, id.clone()),
+            None => {
+                d.remove_temp::<String>(cursor_key);
+            }
+        });
 
     action
 }

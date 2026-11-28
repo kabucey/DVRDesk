@@ -4,13 +4,13 @@ use std::time::{Duration, Instant};
 use crate::api;
 use crate::async_bridge::{self, AsyncBridge, Msg};
 use crate::player::captions::{CaptionKind, CaptionMode, CaptionTrack};
-use std::sync::Arc;
 use crate::player::Player;
 use crate::screen::Screen;
 use crate::state::now_playing::NowPlaying;
 use crate::state::AppSettings;
 use crate::theme;
 use crate::ui;
+use std::sync::Arc;
 
 /// How often the Recent screen re-fetches while it's open — see
 /// `RecentState::last_fetched`'s doc comment for why this exists at all.
@@ -953,7 +953,9 @@ impl App {
                     result,
                 } => {
                     if let Err(e) = result {
-                        crate::logline!("watched-toggle {id}: {e} — rolling back optimistic update");
+                        crate::logline!(
+                            "watched-toggle {id}: {e} — rolling back optimistic update"
+                        );
                         self.error_notice = Some(format!(
                             "Couldn't mark {} {}: {e}",
                             recording_title(&self.tv_shows.episodes, &id),
@@ -969,9 +971,11 @@ impl App {
                     if let Err(e) = result {
                         crate::logline!("trash {id}: {e}");
                         let what = match &self.library.videos {
-                            ui::Loaded::Ready(videos) => videos.iter().find(|v| v.id == id).map(|v| {
-                                format!("\"{}\"", v.video_title.as_deref().unwrap_or(&v.title))
-                            }),
+                            ui::Loaded::Ready(videos) => {
+                                videos.iter().find(|v| v.id == id).map(|v| {
+                                    format!("\"{}\"", v.video_title.as_deref().unwrap_or(&v.title))
+                                })
+                            }
                             _ => None,
                         }
                         .unwrap_or_else(|| recording_title(&self.tv_shows.episodes, &id));
@@ -1271,9 +1275,10 @@ impl App {
         if self.settings.history_service_url.is_some() {
             return;
         }
-        let (Some(server_id), Some(server_url)) =
-            (self.settings.active_server_id.clone(), self.active_server_url())
-        else {
+        let (Some(server_id), Some(server_url)) = (
+            self.settings.active_server_id.clone(),
+            self.active_server_url(),
+        ) else {
             return;
         };
         if !self.history_discovery_tried.insert(server_id.clone()) {
@@ -1285,7 +1290,11 @@ impl App {
         else {
             return;
         };
-        let host = if host.contains(':') { format!("[{host}]") } else { host };
+        let host = if host.contains(':') {
+            format!("[{host}]")
+        } else {
+            host
+        };
         let url = format!("http://{host}:8790");
         let tx = self.bridge.tx.clone();
         let ctx = ctx.clone();
@@ -2017,7 +2026,8 @@ impl App {
     /// outside the Wide class. The saved preference is never overwritten by
     /// the width class.
     fn sidebar_collapsed_now(&self, ctx: &egui::Context) -> bool {
-        self.settings.sidebar_collapsed || ui::layout::width_class(ctx) != ui::layout::WidthClass::Wide
+        self.settings.sidebar_collapsed
+            || ui::layout::width_class(ctx) != ui::layout::WidthClass::Wide
     }
 
     fn toggle_sidebar_preference(&mut self) {
@@ -2171,7 +2181,11 @@ impl App {
                 );
             }
         }
-        let resp = if collapsed { resp.on_hover_text(label) } else { resp };
+        let resp = if collapsed {
+            resp.on_hover_text(label)
+        } else {
+            resp
+        };
         if resp.clicked() {
             self.screen = target;
             resp.request_focus();
@@ -2236,10 +2250,16 @@ impl App {
         let bound = |v: &[String]| -> Vec<String> { v.iter().map(|b| key_display(b)).collect() };
         type Rows = Vec<(String, Vec<String>)>;
         let anywhere: Rows = vec![
-            ("Recent, Live, TV shows, Movies, Videos, Collections, Downloads, Search".into(), s(&["1", "-", "8"])),
+            (
+                "Recent, Live, TV shows, Movies, Videos, Collections, Downloads, Search".into(),
+                s(&["1", "-", "8"]),
+            ),
             ("Settings".into(), s(&[","])),
             ("Search".into(), s(&["/"])),
-            ("Collapse or expand the sidebar (wide windows)".into(), s(&["["])),
+            (
+                "Collapse or expand the sidebar (wide windows)".into(),
+                s(&["["]),
+            ),
             ("Show or hide this list".into(), s(&["?"])),
             ("Move between controls".into(), s(&["Tab", "Shift + Tab"])),
             ("Press the focused control".into(), s(&["Enter", "Space"])),
@@ -2249,7 +2269,10 @@ impl App {
             ("First or last".into(), s(&["g", "G", "Home", "End"])),
             ("Move a page".into(), s(&["PgUp", "PgDn"])),
             ("Open: focus the details".into(), s(&["Enter", "l", "→"])),
-            ("Back: focus the list".into(), s(&["Esc", "h", "←", "Backspace"])),
+            (
+                "Back: focus the list".into(),
+                s(&["Esc", "h", "←", "Backspace"]),
+            ),
             ("Play the item under the cursor".into(), s(&["p"])),
             ("Toggle watched".into(), s(&["w"])),
             ("Delete".into(), s(&["d", "x", "Delete"])),
@@ -2258,7 +2281,10 @@ impl App {
             ("Previous or next channel".into(), s(&["j", "k", "↑", "↓"])),
             ("Previous or next program".into(), s(&["h", "l", "←", "→"])),
             ("Jump to now".into(), s(&["t"])),
-            ("Previous or next day".into(), s(&["Shift + [", "Shift + ]"])),
+            (
+                "Previous or next day".into(),
+                s(&["Shift + [", "Shift + ]"]),
+            ),
             ("Program details".into(), s(&["Enter"])),
             ("Watch the channel live".into(), s(&["p"])),
         ];
@@ -2273,10 +2299,22 @@ impl App {
         ];
         let player: Rows = vec![
             ("Play or pause".into(), bound(&kb.play_pause)),
-            (format!("Skip forward {}s", skip.skip_forward), bound(&kb.skip_forward)),
-            (format!("Skip back {}s", skip.skip_back), bound(&kb.skip_back)),
-            (format!("Fast forward {}s", skip.fast_forward), bound(&kb.fast_forward)),
-            (format!("Fast reverse {}s", skip.fast_reverse), bound(&kb.fast_reverse)),
+            (
+                format!("Skip forward {}s", skip.skip_forward),
+                bound(&kb.skip_forward),
+            ),
+            (
+                format!("Skip back {}s", skip.skip_back),
+                bound(&kb.skip_back),
+            ),
+            (
+                format!("Fast forward {}s", skip.fast_forward),
+                bound(&kb.fast_forward),
+            ),
+            (
+                format!("Fast reverse {}s", skip.fast_reverse),
+                bound(&kb.fast_reverse),
+            ),
             ("Close the player".into(), bound(&kb.close)),
         ];
 
@@ -2335,12 +2373,9 @@ impl App {
         self.apply_settings_action(ctx, action);
 
         ui.add_space(8.0);
-        ui.collapsing(
-            "Player test panel",
-            |ui| {
-                self.player_test_panel(ui, ctx);
-            },
-        );
+        ui.collapsing("Player test panel", |ui| {
+            self.player_test_panel(ui, ctx);
+        });
     }
 
     fn apply_settings_action(&mut self, ctx: &egui::Context, action: ui::settings::SettingsAction) {
@@ -2502,7 +2537,6 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-
         frame_log(ctx, "main");
         self.drain_messages(ctx);
         if self.keyboard_mode {
@@ -2574,33 +2608,33 @@ impl eframe::App for App {
                 // The collapse toggle only means something in Wide windows;
                 // elsewhere the rail is forced.
                 if wide {
-                ui.horizontal(|ui| {
-                    if !collapsed {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new("DVRDesk")
-                                    .font(theme::bold(15.0))
-                                    .color(pal.fg),
-                            )
-                            .truncate(),
-                        );
-                    }
-                    let (toggle_icon, hover) = if collapsed {
-                        (ui::kit::icon::MENU, "Expand menu")
-                    } else {
-                        (ui::kit::icon::COLLAPSE, "Collapse menu")
-                    };
-                    let layout = if collapsed {
-                        egui::Layout::left_to_right(egui::Align::Center)
-                    } else {
-                        egui::Layout::right_to_left(egui::Align::Center)
-                    };
-                    ui.with_layout(layout, |ui| {
-                        if ui::kit::icon_button(ui, toggle_icon, hover).clicked() {
-                            self.toggle_sidebar_preference();
+                    ui.horizontal(|ui| {
+                        if !collapsed {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new("DVRDesk")
+                                        .font(theme::bold(15.0))
+                                        .color(pal.fg),
+                                )
+                                .truncate(),
+                            );
                         }
+                        let (toggle_icon, hover) = if collapsed {
+                            (ui::kit::icon::MENU, "Expand menu")
+                        } else {
+                            (ui::kit::icon::COLLAPSE, "Collapse menu")
+                        };
+                        let layout = if collapsed {
+                            egui::Layout::left_to_right(egui::Align::Center)
+                        } else {
+                            egui::Layout::right_to_left(egui::Align::Center)
+                        };
+                        ui.with_layout(layout, |ui| {
+                            if ui::kit::icon_button(ui, toggle_icon, hover).clicked() {
+                                self.toggle_sidebar_preference();
+                            }
+                        });
                     });
-                });
                 }
                 ui.add_space(8.0);
 
@@ -2644,7 +2678,13 @@ impl eframe::App for App {
                     "Collections",
                     Screen::collections(),
                 );
-                self.nav_button(ui, icon::DOWNLOAD, "Downloads", "Downloads", Screen::Downloads);
+                self.nav_button(
+                    ui,
+                    icon::DOWNLOAD,
+                    "Downloads",
+                    "Downloads",
+                    Screen::Downloads,
+                );
                 self.nav_button(ui, icon::SEARCH, "Search", "Search", Screen::Search);
 
                 // Settings sits at the bottom of the sidebar.
@@ -2757,15 +2797,11 @@ impl eframe::App for App {
         // frame cost ~6 ms of CPU each (about 90% of a core at 60 fps).
         let player_covers = self.player_open();
         let play_rec = egui::CentralPanel::default()
-            .frame(
-                egui::Frame::none()
-                    .fill(pal.bg)
-                    .inner_margin(match class {
-                        ui::layout::WidthClass::Compact => egui::Margin::symmetric(12.0, 10.0),
-                        ui::layout::WidthClass::Medium => egui::Margin::symmetric(16.0, 12.0),
-                        ui::layout::WidthClass::Wide => egui::Margin::symmetric(20.0, 16.0),
-                    }),
-            )
+            .frame(egui::Frame::none().fill(pal.bg).inner_margin(match class {
+                ui::layout::WidthClass::Compact => egui::Margin::symmetric(12.0, 10.0),
+                ui::layout::WidthClass::Medium => egui::Margin::symmetric(16.0, 12.0),
+                ui::layout::WidthClass::Wide => egui::Margin::symmetric(20.0, 16.0),
+            }))
             .show(ctx, |ui| {
                 if player_covers {
                     return None;
@@ -2784,7 +2820,9 @@ impl eframe::App for App {
                                         env!("CARGO_PKG_VERSION")
                                     ));
                                     ui.hyperlink_to("View release", &url);
-                                    if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss").clicked() {
+                                    if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss")
+                                        .clicked()
+                                    {
                                         self.update_dismissed = true;
                                     }
                                 });
@@ -2799,7 +2837,9 @@ impl eframe::App for App {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(&error);
-                                if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss").clicked() {
+                                if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss")
+                                    .clicked()
+                                {
                                     self.error_notice = None;
                                 }
                             });
@@ -2813,7 +2853,9 @@ impl eframe::App for App {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.label(&notice);
-                                if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss").clicked() {
+                                if ui::kit::icon_button(ui, ui::kit::icon::CLOSE, "Dismiss")
+                                    .clicked()
+                                {
                                     self.pending_pass_notice = None;
                                 }
                             });
@@ -3192,7 +3234,11 @@ impl eframe::App for App {
         // Video frames repaint whichever window shows the video; the PIP's
         // handles on the player are released when it goes away.
         let pip_up = self.player_pip && self.now_playing.is_some() && self.player.is_ok();
-        if self.pip_active.swap(pip_up, std::sync::atomic::Ordering::AcqRel) && !pip_up {
+        if self
+            .pip_active
+            .swap(pip_up, std::sync::atomic::Ordering::AcqRel)
+            && !pip_up
+        {
             ui::player_overlay::clear_pip_shared(&self.pip_shared);
         }
 
@@ -3209,7 +3255,9 @@ impl eframe::App for App {
                     .spawn(crate::mpv_install::install(state, ctx.clone()));
             }
             if action.restart {
-                match std::env::current_exe().and_then(|exe| std::process::Command::new(exe).spawn()) {
+                match std::env::current_exe()
+                    .and_then(|exe| std::process::Command::new(exe).spawn())
+                {
                     Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                     Err(e) => crate::logline!("restart failed: {e}"),
                 }

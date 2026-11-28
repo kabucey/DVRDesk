@@ -69,7 +69,10 @@ async fn fetch_encrypted_channel_keys(base: &str) -> Result<HashSet<String>, Str
         .await
         .map_err(|e| format!("Network error reaching {base}: {e}"))?;
     if !resp.status().is_success() {
-        return Err(format!("API error {}: GET /dvr/guide/channels", resp.status()));
+        return Err(format!(
+            "API error {}: GET /dvr/guide/channels",
+            resp.status()
+        ));
     }
     let guide = resp
         .json::<HashMap<String, GuideChannelEntry>>()
@@ -81,7 +84,10 @@ async fn fetch_encrypted_channel_keys(base: &str) -> Result<HashSet<String>, Str
         if !entry.drm {
             continue;
         }
-        for key in [entry.id, entry.channel_id, entry.number].into_iter().flatten() {
+        for key in [entry.id, entry.channel_id, entry.number]
+            .into_iter()
+            .flatten()
+        {
             let key = key.trim().to_lowercase();
             if !key.is_empty() {
                 keys.insert(key);

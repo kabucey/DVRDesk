@@ -91,15 +91,27 @@ mod tests {
 
     #[test]
     fn lag_is_wall_clock_elapsed_minus_position() {
-        let ip = InProgress { started_at: START, ends_at: Some(START + 3600.0) };
+        let ip = InProgress {
+            started_at: START,
+            ends_at: Some(START + 3600.0),
+        };
         let lag = ip.lag(START + 600.0, 400.0).unwrap();
-        assert_eq!(lag, LiveLag { secs: 200.0, edge: 600.0 });
+        assert_eq!(
+            lag,
+            LiveLag {
+                secs: 200.0,
+                edge: 600.0
+            }
+        );
         assert!(!lag.at_live());
     }
 
     #[test]
     fn near_the_edge_counts_as_live() {
-        let ip = InProgress { started_at: START, ends_at: None };
+        let ip = InProgress {
+            started_at: START,
+            ends_at: None,
+        };
         assert!(ip.lag(START + 600.0, 590.0).unwrap().at_live());
         // mpv can report slightly past the wall-clock estimate.
         let past = ip.lag(START + 600.0, 605.0).unwrap();
@@ -109,10 +121,16 @@ mod tests {
 
     #[test]
     fn nothing_to_trail_once_the_recording_has_ended() {
-        let ip = InProgress { started_at: START, ends_at: Some(START + 3600.0) };
+        let ip = InProgress {
+            started_at: START,
+            ends_at: Some(START + 3600.0),
+        };
         assert_eq!(ip.lag(START + 3600.0, 100.0), None);
         // An unknown end keeps counting.
-        let open = InProgress { started_at: START, ends_at: None };
+        let open = InProgress {
+            started_at: START,
+            ends_at: None,
+        };
         assert!(open.lag(START + 9000.0, 100.0).is_some());
     }
 }

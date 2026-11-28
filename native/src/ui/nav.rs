@@ -86,7 +86,8 @@ pub fn request_search_focus(ctx: &Context) {
 /// Screens with a search field: returns true once after a request, and
 /// clears it. Call `resp.request_focus()` on the field when it returns true.
 pub fn take_search_focus(ctx: &Context) -> bool {
-    ctx.data_mut(|d| d.remove_temp::<bool>(search_focus_id())).unwrap_or(false)
+    ctx.data_mut(|d| d.remove_temp::<bool>(search_focus_id()))
+        .unwrap_or(false)
 }
 
 fn key_to_list(key: Key) -> Option<ListKey> {
@@ -140,9 +141,12 @@ fn text_to_global(text: &str) -> Option<GlobalKey> {
 /// Pure event classifier, so the mapping is testable without a Context.
 fn classify_list(ev: &Event, held: Modifiers) -> Option<ListKey> {
     match ev {
-        Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => {
-            key_to_list(*key)
-        }
+        Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none() => key_to_list(*key),
         Event::Text(t) if !held.ctrl && !held.alt && !held.command => text_to_list(t),
         _ => None,
     }
@@ -231,7 +235,9 @@ pub fn page_rows(ui: &Ui, row_height: f32) -> usize {
     if row_height <= 0.0 {
         return 1;
     }
-    ((ui.available_height() / row_height).floor() as usize).saturating_sub(1).max(1)
+    ((ui.available_height() / row_height).floor() as usize)
+        .saturating_sub(1)
+        .max(1)
 }
 
 /// Call on each row's response after a keyboard move: scrolls the cursor row
@@ -368,7 +374,13 @@ mod tests {
         Event::Text(t.to_string())
     }
     fn key(k: Key, modifiers: Modifiers) -> Event {
-        Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers }
+        Event::Key {
+            key: k,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
     }
 
     #[test]
@@ -393,8 +405,14 @@ mod tests {
         assert_eq!(classify_list(&key(Key::Escape, n), n), Some(Back));
         assert_eq!(classify_list(&key(Key::Backspace, n), n), Some(Back));
         assert_eq!(classify_list(&key(Key::Delete, n), n), Some(Delete));
-        assert_eq!(classify_list(&key(Key::ArrowDown, Modifiers::CTRL), Modifiers::CTRL), None);
-        assert_eq!(classify_list(&key(Key::ArrowDown, Modifiers::SHIFT), Modifiers::SHIFT), None);
+        assert_eq!(
+            classify_list(&key(Key::ArrowDown, Modifiers::CTRL), Modifiers::CTRL),
+            None
+        );
+        assert_eq!(
+            classify_list(&key(Key::ArrowDown, Modifiers::SHIFT), Modifiers::SHIFT),
+            None
+        );
         let released = Event::Key {
             key: Key::ArrowDown,
             physical_key: None,
@@ -413,8 +431,14 @@ mod tests {
         assert_eq!(classify_global(&text("9"), n), None);
         assert_eq!(classify_global(&text(","), n), Some(GlobalKey::Settings));
         assert_eq!(classify_global(&text("/"), n), Some(GlobalKey::Search));
-        assert_eq!(classify_global(&text("["), n), Some(GlobalKey::ToggleSidebar));
-        assert_eq!(classify_global(&text("?"), Modifiers::SHIFT), Some(GlobalKey::Help));
+        assert_eq!(
+            classify_global(&text("["), n),
+            Some(GlobalKey::ToggleSidebar)
+        );
+        assert_eq!(
+            classify_global(&text("?"), Modifiers::SHIFT),
+            Some(GlobalKey::Help)
+        );
         assert_eq!(classify_global(&text("1"), Modifiers::CTRL), None);
     }
 
@@ -424,10 +448,16 @@ mod tests {
         let run = |ctx: &Context, events: Vec<Event>| {
             let mut got = None;
             let mut left = 0;
-            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| {
-                got = list_keys(ctx);
-                left = ctx.input(|i| i.events.len());
-            });
+            let _ = ctx.run(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    got = list_keys(ctx);
+                    left = ctx.input(|i| i.events.len());
+                },
+            );
             (got, left)
         };
         assert_eq!(run(&ctx, vec![text("j")]), (Some(Down), 0));

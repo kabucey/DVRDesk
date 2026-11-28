@@ -97,12 +97,8 @@ pub fn always_on_top_hint() -> Option<&'static str> {
         return None;
     }
     if std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some() {
-        Some(
-            "Not available on Wayland. Float the window and use Hyprland's pin binding.",
-        )
+        Some("Not available on Wayland. Float the window and use Hyprland's pin binding.")
     } else {
-        Some(
-            "Not available on Wayland. In GNOME, press Alt+Space and choose Always on Top.",
-        )
+        Some("Not available on Wayland. In GNOME, press Alt+Space and choose Always on Top.")
     }
 }

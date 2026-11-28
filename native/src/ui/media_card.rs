@@ -241,17 +241,19 @@ pub fn media_row(
         );
         let radius = theme::small_radius();
         let has_thumb = thumb.is_some_and(|r| !r.is_empty());
-        let plate = if logo && has_thumb { p.logo_plate() } else { p.sunken };
+        let plate = if logo && has_thumb {
+            p.logo_plate()
+        } else {
+            p.sunken
+        };
         painter.rect_filled(thumb_rect, radius, plate);
         if let Some(raw) = thumb.filter(|r| !r.is_empty()) {
-            let image = egui::Image::new(super::thumb::resolve(server_url, raw))
-                .show_loading_spinner(true);
+            let image =
+                egui::Image::new(super::thumb::resolve(server_url, raw)).show_loading_spinner(true);
             if logo {
                 // Contained with a margin, keeping the logo's own shape.
                 let inner = thumb_rect.shrink2(vec2(6.0, 4.0));
-                image
-                    .max_size(inner.size())
-                    .paint_at(ui, inner);
+                image.max_size(inner.size()).paint_at(ui, inner);
             } else {
                 image
                     .fit_to_exact_size(thumb_rect.size())
@@ -622,11 +624,8 @@ pub fn show(
     }
 
     if extras.cursor {
-        ui.painter().rect_stroke(
-            outer.response.rect,
-            radius,
-            Stroke::new(2.0_f32, p.accent),
-        );
+        ui.painter()
+            .rect_stroke(outer.response.rect, radius, Stroke::new(2.0_f32, p.accent));
     }
 
     MediaCardAction {
@@ -669,15 +668,18 @@ impl GridKey {
 fn grid_dir(ev: &egui::Event, held: egui::Modifiers) -> Option<GridKey> {
     use egui::Key;
     match ev {
-        egui::Event::Key { key, pressed: true, modifiers, .. } if modifiers.is_none() => {
-            match key {
-                Key::ArrowLeft => Some(GridKey::Left),
-                Key::ArrowRight => Some(GridKey::Right),
-                Key::ArrowUp => Some(GridKey::Up),
-                Key::ArrowDown => Some(GridKey::Down),
-                _ => None,
-            }
-        }
+        egui::Event::Key {
+            key,
+            pressed: true,
+            modifiers,
+            ..
+        } if modifiers.is_none() => match key {
+            Key::ArrowLeft => Some(GridKey::Left),
+            Key::ArrowRight => Some(GridKey::Right),
+            Key::ArrowUp => Some(GridKey::Up),
+            Key::ArrowDown => Some(GridKey::Down),
+            _ => None,
+        },
         egui::Event::Text(t) if !held.ctrl && !held.alt && !held.command => match t.as_str() {
             "h" => Some(GridKey::Left),
             "l" => Some(GridKey::Right),
@@ -767,7 +769,11 @@ pub fn take_space(ctx: &egui::Context) -> bool {
         i.events.retain(|e| {
             !matches!(
                 e,
-                egui::Event::Key { key: egui::Key::Space, pressed: true, .. }
+                egui::Event::Key {
+                    key: egui::Key::Space,
+                    pressed: true,
+                    ..
+                }
             ) && !matches!(e, egui::Event::Text(t) if t == " ")
         });
         i.events.len() != before
@@ -816,11 +822,13 @@ pub fn confirm_delete_with(
             ui.set_max_width(420.0);
             ui.label(body);
             ui.add_space(6.0);
-            egui::ScrollArea::vertical().max_height(240.0).show(ui, |ui| {
-                for l in labels {
-                    ui.add(egui::Label::new(l).truncate());
-                }
-            });
+            egui::ScrollArea::vertical()
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    for l in labels {
+                        ui.add(egui::Label::new(l).truncate());
+                    }
+                });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 if ui

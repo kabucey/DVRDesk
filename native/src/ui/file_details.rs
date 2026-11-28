@@ -140,51 +140,54 @@ pub fn show(ui: &mut egui::Ui, record: &Value, raw: &str) {
         .any(|(group, key, _)| record[group][key].is_object());
     if has_stats {
         section(ui, "Signal and buffer quality", true, |ui| {
-            egui::ScrollArea::horizontal().id_salt("details_stats_scroll").show(ui, |ui| {
-            egui::Grid::new("details_stats")
-                .striped(false)
-                .spacing([16.0, 4.0])
+            egui::ScrollArea::horizontal()
+                .id_salt("details_stats_scroll")
                 .show(ui, |ui| {
-                    for heading in [
-                        "", "Initial", "Last", "Min", "Max", "Average", "Good", "Bad",
-                    ] {
-                        table_heading(ui, heading);
-                    }
-                    ui.end_row();
-                    for (group, key, unit) in STATS {
-                        let stat = &record[group][key];
-                        if !stat.is_object() {
-                            continue;
-                        }
-                        ui.label(key);
-                        for field in ["Initial", "Last", "Min", "Max"] {
-                            ui.label(fmt_stat(stat[field].as_f64(), unit));
-                        }
-                        // Sum over the samples taken, so Sum / GoodCount.
-                        let average = match (stat["Sum"].as_f64(), stat["GoodCount"].as_f64()) {
-                            (Some(sum), Some(n)) if n > 0.0 => Some(sum / n),
-                            _ => None,
-                        };
-                        ui.label(fmt_stat(average, unit));
-                        ui.label(fmt_stat(stat["GoodCount"].as_f64(), StatUnit::Count));
-                        bad_count(ui, stat["BadCount"].as_f64());
-                        ui.end_row();
-                    }
-                    for key in ["Grade", "NetworkGrade", "SignalGrade", "StreamGrade"] {
-                        let grade = &record["SignalStats"][key];
-                        if !grade.is_object() {
-                            continue;
-                        }
-                        ui.label(key);
-                        for _ in 0..5 {
-                            ui.label("");
-                        }
-                        ui.label(fmt_stat(grade["GoodCount"].as_f64(), StatUnit::Count));
-                        bad_count(ui, grade["BadCount"].as_f64());
-                        ui.end_row();
-                    }
+                    egui::Grid::new("details_stats")
+                        .striped(false)
+                        .spacing([16.0, 4.0])
+                        .show(ui, |ui| {
+                            for heading in [
+                                "", "Initial", "Last", "Min", "Max", "Average", "Good", "Bad",
+                            ] {
+                                table_heading(ui, heading);
+                            }
+                            ui.end_row();
+                            for (group, key, unit) in STATS {
+                                let stat = &record[group][key];
+                                if !stat.is_object() {
+                                    continue;
+                                }
+                                ui.label(key);
+                                for field in ["Initial", "Last", "Min", "Max"] {
+                                    ui.label(fmt_stat(stat[field].as_f64(), unit));
+                                }
+                                // Sum over the samples taken, so Sum / GoodCount.
+                                let average =
+                                    match (stat["Sum"].as_f64(), stat["GoodCount"].as_f64()) {
+                                        (Some(sum), Some(n)) if n > 0.0 => Some(sum / n),
+                                        _ => None,
+                                    };
+                                ui.label(fmt_stat(average, unit));
+                                ui.label(fmt_stat(stat["GoodCount"].as_f64(), StatUnit::Count));
+                                bad_count(ui, stat["BadCount"].as_f64());
+                                ui.end_row();
+                            }
+                            for key in ["Grade", "NetworkGrade", "SignalGrade", "StreamGrade"] {
+                                let grade = &record["SignalStats"][key];
+                                if !grade.is_object() {
+                                    continue;
+                                }
+                                ui.label(key);
+                                for _ in 0..5 {
+                                    ui.label("");
+                                }
+                                ui.label(fmt_stat(grade["GoodCount"].as_f64(), StatUnit::Count));
+                                bad_count(ui, grade["BadCount"].as_f64());
+                                ui.end_row();
+                            }
+                        });
                 });
-            });
         });
     }
 
@@ -194,30 +197,32 @@ pub fn show(ui: &mut egui::Ui, record: &Value, raw: &str) {
             &format!("Commercials ({})", regions.len()),
             false,
             |ui| {
-                egui::ScrollArea::horizontal().id_salt("details_regions_scroll").show(ui, |ui| {
-                egui::Grid::new("details_regions")
-                    .striped(false)
-                    .spacing([16.0, 4.0])
+                egui::ScrollArea::horizontal()
+                    .id_salt("details_regions_scroll")
                     .show(ui, |ui| {
-                        for heading in ["Start", "End", "Length", "Type", "Detected by"] {
-                            table_heading(ui, heading);
-                        }
-                        ui.end_row();
-                        for region in regions {
-                            let start = region["Start"].as_f64();
-                            let end = region["End"].as_f64();
-                            ui.label(start.map(fmt_hms).unwrap_or_default());
-                            ui.label(end.map(fmt_hms).unwrap_or_default());
-                            ui.label(match (start, end) {
-                                (Some(s), Some(e)) => fmt_hms(e - s),
-                                _ => String::new(),
+                        egui::Grid::new("details_regions")
+                            .striped(false)
+                            .spacing([16.0, 4.0])
+                            .show(ui, |ui| {
+                                for heading in ["Start", "End", "Length", "Type", "Detected by"] {
+                                    table_heading(ui, heading);
+                                }
+                                ui.end_row();
+                                for region in regions {
+                                    let start = region["Start"].as_f64();
+                                    let end = region["End"].as_f64();
+                                    ui.label(start.map(fmt_hms).unwrap_or_default());
+                                    ui.label(end.map(fmt_hms).unwrap_or_default());
+                                    ui.label(match (start, end) {
+                                        (Some(s), Some(e)) => fmt_hms(e - s),
+                                        _ => String::new(),
+                                    });
+                                    ui.label(text(&region["Type"]).unwrap_or_default());
+                                    ui.label(list(&region["Sources"]).unwrap_or_default());
+                                    ui.end_row();
+                                }
                             });
-                            ui.label(text(&region["Type"]).unwrap_or_default());
-                            ui.label(list(&region["Sources"]).unwrap_or_default());
-                            ui.end_row();
-                        }
                     });
-                });
             },
         );
     }
@@ -282,9 +287,16 @@ fn row(ui: &mut egui::Ui, label: &str, value: Option<String>) {
         return;
     };
     let p = palette();
-    let narrow = ui.ctx().data(|d| d.get_temp::<bool>(stacked_id())).unwrap_or(false);
+    let narrow = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(stacked_id()))
+        .unwrap_or(false);
     ui.label(RichText::new(label).small().color(p.fg_dim));
-    ui.add(egui::Label::new(RichText::new(value).color(p.fg)).selectable(true).wrap());
+    ui.add(
+        egui::Label::new(RichText::new(value).color(p.fg))
+            .selectable(true)
+            .wrap(),
+    );
     if narrow {
         ui.add_space(4.0);
     } else {

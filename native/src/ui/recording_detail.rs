@@ -223,7 +223,14 @@ fn show_inner(
     } else {
         if let Some(raw) = thumb_url {
             let width = ui.available_width();
-            hero(ui, server_url, raw, width, Some(STACKED_HERO_MAX_HEIGHT), &mut action);
+            hero(
+                ui,
+                server_url,
+                raw,
+                width,
+                Some(STACKED_HERO_MAX_HEIGHT),
+                &mut action,
+            );
             ui.add_space(10.0);
         }
         text_column(ui, rec, file_status, resume, &mut action);
@@ -357,8 +364,7 @@ fn text_column(
             _ => String::new(),
         };
         ui.add(
-            egui::Label::new(RichText::new(format!("{prefix}{ep_title}")).color(p.fg_dim))
-                .wrap(),
+            egui::Label::new(RichText::new(format!("{prefix}{ep_title}")).color(p.fg_dim)).wrap(),
         );
     }
 

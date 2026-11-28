@@ -108,136 +108,139 @@ pub fn show(
     }
 
     let p = palette();
-    egui::Window::new(RichText::new(&state.program.title).font(theme::bold(14.0)).color(p.fg))
-        .id(egui::Id::new((
-            "guide_record_dialog",
-            &state.program.channel,
-            state.program.start,
-        )))
-        .collapsible(false)
-        .resizable(false)
-        .default_pos(center)
-        .pivot(egui::Align2::CENTER_CENTER)
-        .open(&mut open)
-        .show(ctx, |ui| {
-            ui.set_max_width(420.0);
-            let small = |t: String| RichText::new(t).small().color(p.fg_dim);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 12.0;
-                ui.label(small(format!(
-                    "{}  {}",
-                    state.channel.number, state.channel.name
-                )));
-                let start = crate::ui::live::format_time(state.program.start);
-                let stop = crate::ui::live::format_time(state.program.stop);
-                ui.label(small(format!("{start} to {stop}")));
-                if state.program.is_new {
-                    kit::pill(ui, "New", p.info);
-                }
-            });
-
-            if let Some(desc) = &state.program.desc {
-                ui.add_space(6.0);
-                ui.label(RichText::new(desc).color(p.fg));
+    egui::Window::new(
+        RichText::new(&state.program.title)
+            .font(theme::bold(14.0))
+            .color(p.fg),
+    )
+    .id(egui::Id::new((
+        "guide_record_dialog",
+        &state.program.channel,
+        state.program.start,
+    )))
+    .collapsible(false)
+    .resizable(false)
+    .default_pos(center)
+    .pivot(egui::Align2::CENTER_CENTER)
+    .open(&mut open)
+    .show(ctx, |ui| {
+        ui.set_max_width(420.0);
+        let small = |t: String| RichText::new(t).small().color(p.fg_dim);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 12.0;
+            ui.label(small(format!(
+                "{}  {}",
+                state.channel.number, state.channel.name
+            )));
+            let start = crate::ui::live::format_time(state.program.start);
+            let stop = crate::ui::live::format_time(state.program.stop);
+            ui.label(small(format!("{start} to {stop}")));
+            if state.program.is_new {
+                kit::pill(ui, "New", p.info);
             }
+        });
 
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Start padding").color(p.fg_dim));
-                ui.add(
-                    egui::DragValue::new(&mut state.pad_start_min)
-                        .range(0..=60)
-                        .suffix(" min"),
-                );
-                ui.add_space(8.0);
-                ui.label(RichText::new("End padding").color(p.fg_dim));
-                ui.add(
-                    egui::DragValue::new(&mut state.pad_end_min)
-                        .range(0..=180)
-                        .suffix(" min"),
-                );
-            });
+        if let Some(desc) = &state.program.desc {
+            ui.add_space(6.0);
+            ui.label(RichText::new(desc).color(p.fg));
+        }
 
-            let airing_ready = matches!(state.airing, Loaded::Ready(_));
-            let airing_failed = matches!(state.airing, Loaded::Err(_));
-
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Start padding").color(p.fg_dim));
+            ui.add(
+                egui::DragValue::new(&mut state.pad_start_min)
+                    .range(0..=60)
+                    .suffix(" min"),
+            );
             ui.add_space(8.0);
-            if airing_failed {
-                if let Loaded::Err(e) = &state.airing {
-                    ui.label(RichText::new(format!(
+            ui.label(RichText::new("End padding").color(p.fg_dim));
+            ui.add(
+                egui::DragValue::new(&mut state.pad_end_min)
+                    .range(0..=180)
+                    .suffix(" min"),
+            );
+        });
+
+        let airing_ready = matches!(state.airing, Loaded::Ready(_));
+        let airing_failed = matches!(state.airing, Loaded::Err(_));
+
+        ui.add_space(8.0);
+        if airing_failed {
+            if let Loaded::Err(e) = &state.airing {
+                ui.label(
+                    RichText::new(format!(
                         "{}  Couldn't look up this airing: {e}. Close this and try again.",
                         kit::icon::ERROR
                     ))
-                    .color(p.danger));
-                    ui.add_space(4.0);
+                    .color(p.danger),
+                );
+                ui.add_space(4.0);
+            }
+        }
+
+        ui.horizontal(|ui| {
+            let record_clicked = ui
+                .add_enabled_ui(airing_ready && !state.busy, |ui| {
+                    kit::primary_button(ui, Some(kit::icon::PLUS), "Record this episode")
+                })
+                .inner
+                .clicked();
+            if record_clicked || (enter && airing_ready && !state.busy) {
+                if let Loaded::Ready(airing) = &state.airing {
+                    let pad_start = state.pad_start_min * 60;
+                    let pad_end = state.pad_end_min * 60;
+                    let channels = vec![state.program.channel.clone()];
+                    action = DialogAction::Record {
+                        name: state.program.title.clone(),
+                        time: state.program.start - pad_start,
+                        duration: (state.program.stop - state.program.start) + pad_start + pad_end,
+                        channels,
+                        airing: airing.clone(),
+                    };
                 }
             }
 
-            ui.horizontal(|ui| {
-                let record_clicked = ui
-                    .add_enabled_ui(airing_ready && !state.busy, |ui| {
-                        kit::primary_button(ui, Some(kit::icon::PLUS), "Record this episode")
-                    })
-                    .inner
-                    .clicked();
-                if record_clicked || (enter && airing_ready && !state.busy) {
-                    if let Loaded::Ready(airing) = &state.airing {
-                        let pad_start = state.pad_start_min * 60;
-                        let pad_end = state.pad_end_min * 60;
-                        let channels = vec![state.program.channel.clone()];
-                        action = DialogAction::Record {
+            if let Some(series_id) = &state.program.series_id {
+                if state.existing_pass {
+                    ui.label(
+                        RichText::new("A pass already exists for this series.").color(p.fg_dim),
+                    );
+                } else {
+                    ui.checkbox(&mut state.new_only, "New episodes only");
+                    let pass_clicked = ui
+                        .add_enabled_ui(!state.busy, |ui| {
+                            kit::button(ui, Some(kit::icon::COLLECTION), "Create pass")
+                        })
+                        .inner
+                        .clicked();
+                    if pass_clicked {
+                        action = DialogAction::CreatePass {
                             name: state.program.title.clone(),
-                            time: state.program.start - pad_start,
-                            duration: (state.program.stop - state.program.start)
-                                + pad_start
-                                + pad_end,
-                            channels,
-                            airing: airing.clone(),
+                            image: state.program.image.clone(),
+                            series_id: series_id.clone(),
+                            new_only: state.new_only,
+                            pad_start: state.pad_start_min * 60,
+                            pad_end: state.pad_end_min * 60,
                         };
                     }
                 }
-
-                if let Some(series_id) = &state.program.series_id {
-                    if state.existing_pass {
-                        ui.label(
-                            RichText::new("A pass already exists for this series.")
-                                .color(p.fg_dim),
-                        );
-                    } else {
-                        ui.checkbox(&mut state.new_only, "New episodes only");
-                        let pass_clicked = ui
-                            .add_enabled_ui(!state.busy, |ui| {
-                                kit::button(ui, Some(kit::icon::COLLECTION), "Create pass")
-                            })
-                            .inner
-                            .clicked();
-                        if pass_clicked {
-                            action = DialogAction::CreatePass {
-                                name: state.program.title.clone(),
-                                image: state.program.image.clone(),
-                                series_id: series_id.clone(),
-                                new_only: state.new_only,
-                                pad_start: state.pad_start_min * 60,
-                                pad_end: state.pad_end_min * 60,
-                            };
-                        }
-                    }
-                }
-            });
-
-            if state.busy {
-                ui.add_space(6.0);
-                ui.spinner();
-            }
-            if let Some(Ok(msg)) = &state.message {
-                ui.add_space(6.0);
-                ui.label(RichText::new(msg).color(p.ok));
-            }
-            if let Some(Err(msg)) = &state.message {
-                ui.add_space(6.0);
-                ui.label(RichText::new(msg).color(p.danger));
             }
         });
+
+        if state.busy {
+            ui.add_space(6.0);
+            ui.spinner();
+        }
+        if let Some(Ok(msg)) = &state.message {
+            ui.add_space(6.0);
+            ui.label(RichText::new(msg).color(p.ok));
+        }
+        if let Some(Err(msg)) = &state.message {
+            ui.add_space(6.0);
+            ui.label(RichText::new(msg).color(p.danger));
+        }
+    });
 
     if !open {
         action = DialogAction::Close;

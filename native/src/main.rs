@@ -17,6 +17,7 @@ mod mpv_install;
 mod paths;
 mod player;
 mod screen;
+mod sleep_inhibit;
 mod state;
 mod theme;
 mod ui;

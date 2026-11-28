@@ -60,6 +60,9 @@ pub struct App {
     live: ui::live::LiveState,
 
     now_playing: Option<NowPlaying>,
+    /// Held while a video is playing (not paused), so the OS doesn't blank
+    /// the screen or suspend mid-show.
+    sleep_inhibit: crate::sleep_inhibit::SleepInhibitor,
     // Playback-persistence bookkeeping — direct port of VideoPlayer.tsx's
     // hasAppliedResumeRef/hasMarkedWatchedRef/saveInFlightRef/
     // lastSavedPlaybackRef guards. save_in_flight prevents overlapping PUT
@@ -250,6 +253,7 @@ impl App {
             live: ui::live::LiveState::default(),
 
             now_playing: None,
+            sleep_inhibit: Default::default(),
             has_applied_resume: false,
             has_marked_watched: false,
             save_in_flight: false,
@@ -2555,6 +2559,9 @@ impl eframe::App for App {
         // settings screen just change this" signal for two fields that live
         // entirely outside egui's own widget state.
         theme::tick(ctx, self.settings.theme);
+        let playing = self.now_playing.is_some()
+            && matches!(&self.player, Ok(p) if !p.paused() && !p.eof_reached());
+        self.sleep_inhibit.set(playing);
         if let Ok(player) = &self.player {
             if self.applied_caption_style != Some(self.settings.caption_style) {
                 player.apply_caption_style(&self.settings.caption_style);

@@ -12,6 +12,24 @@
 
 This file adds the decision context that is usually missing from commit messages and GitHub activity history. Entries should stay concise and focus on why a change was made, what symptoms were observed, and how the solution was validated.
 
+## Native v2.5.0
+
+### 2026-11-28 - Native: how far behind live, and fast skipping, for in-progress recordings
+
+- Request: while watching a recording that's still being recorded, show how far behind live playback is, with a way to jump to live. And make skipping forward fast the way the Channels app does, by buffering a few minutes ahead.
+- Behind live:
+  - The DVR reports `Duration: 0` for a file still being written, so the live edge is the wall clock since `created_at`, until the scheduled end (`JobTime + JobDuration` from `/dvr/files/{id}`). Within 30 s counts as live.
+  - The timeline runs to the live edge for these recordings. The gap from the playhead is shaded and the right-hand time reads `-12:34` (or LIVE). A LIVE button above the timeline's right end, or the behind time itself, jumps to 10 s short of the edge.
+- Symptom (skipping): mpv stayed 15-20 s ahead on in-progress recordings however large its cache. The source is broadcast MPEG-2, and the HLS variant the app used has the DVR transcode to H.264 on demand at about real time. A segment away from the transcoder's current point took over 15 s; passthrough HLS (`vcodec=copy`) failed to load.
+- Solution:
+  - Play in-progress recordings from the raw `stream.mpg`, which reads at network speed (about 110 MB/s on the LAN, 10 minutes buffered in seconds). This also brings back their broadcast captions.
+  - A growing file has no known size, so mpv can't seek into what it hasn't read (a seek to 23 minutes stopped at about 7.5). Jumps outside the buffer reopen the file at a byte offset with `slice://`, and `rebase-start-time=no` keeps the stream's own timestamps so any slice maps back to recording time (`player::growing`). Offsets interpolate between (time, byte) anchors, seeded from `mediainfo.json` (`start_time`, `size`, `duration`) and refined by every landing. A landing more than 2 s past the target reopens earlier, at most twice. The average bitrate alone was off by up to 51 s.
+  - Falls back to HLS when the media info can't be read.
+  - Deeper read-ahead for all playback: `cache-secs=600`, 768 MiB ahead, 256 MiB back. The timeline shows what's downloaded.
+  - While mpv is seeking it reports a placeholder position of 0 (with raw timestamps, far before the start). The seek target is reported instead until the seek lands, so the timeline no longer flashed back on every skip.
+- Trade-offs: no scrub thumbnails and no automatic mark-watched while a recording is in progress.
+- Validation: unit tests for the lag and offset maths. Read-ahead, offset landings and jump timing measured with mpv against a live in-progress recording on the DVR: far jumps play at the target in 0.25-0.6 s, and playback continues past the live edge. Builds; tests pass.
+
 ## Native v2.4.1
 
 ### 2026-11-25 - Native: player controls on mouse movement, option to keep them visible

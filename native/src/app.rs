@@ -340,6 +340,7 @@ impl App {
                     recording_kind: Some(rec.recording_kind()),
                     live: false,
                     too_short: rec.too_short(),
+                    in_progress: None,
                 },
             );
             return;
@@ -349,11 +350,18 @@ impl App {
         let ctx2 = ctx.clone();
         let recording = Box::new(rec.clone());
         self.bridge.runtime.spawn(async move {
-            let result = api::recordings::resolve_hls_variant_url(&server_url, &recording.id).await;
+            let (result, ends_at) = tokio::join!(
+                api::recordings::resolve_in_progress_stream(&server_url, &recording.id),
+                api::recordings::fetch_scheduled_end(&server_url, &recording.id),
+            );
             async_bridge::send_and_repaint(
                 &tx,
                 &ctx2,
-                Msg::HlsVariantResolved { recording, result },
+                Msg::HlsVariantResolved {
+                    recording,
+                    result,
+                    ends_at,
+                },
             );
         });
     }
@@ -384,6 +392,7 @@ impl App {
                 recording_kind: None,
                 live: false,
                 too_short: false,
+                in_progress: None,
             },
         );
     }
@@ -409,6 +418,7 @@ impl App {
                 recording_kind: None,
                 live: true,
                 too_short: false,
+                in_progress: None,
             },
         );
     }
@@ -416,19 +426,41 @@ impl App {
     /// Shared reset of every per-session playback guard — factored out once
     /// a second caller (library videos) needed the identical bookkeeping.
     fn start_now_playing(&mut self, url: &str, now_playing: NowPlaying) {
+        self.start_now_playing_from(url, None, now_playing);
+    }
+
+    /// `start_now_playing`, or with `growing`, an in-progress recording
+    /// played from its raw file (`url`), opened at the resume point itself.
+    fn start_now_playing_from(
+        &mut self,
+        url: &str,
+        growing: Option<crate::player::GrowingSource>,
+        now_playing: NowPlaying,
+    ) {
         self.error_notice = None;
         let Ok(player) = &self.player else {
             self.mpv_needed.open = true;
             return;
         };
-        player.load_url(url);
+        let resumes_itself = growing.is_some();
+        match growing {
+            Some(src) => {
+                let start = if now_playing.resume_time > 5.0 {
+                    now_playing.resume_time
+                } else {
+                    0.0
+                };
+                player.load_growing(src, start);
+            }
+            None => player.load_url(url),
+        }
         // mpv keeps `speed` across loads, so it's reset explicitly.
         self.playback_speed = 1.0;
         player.set_speed(1.0);
         self.playing_url = url.to_string();
 
         self.now_playing = Some(now_playing);
-        self.has_applied_resume = false;
+        self.has_applied_resume = resumes_itself;
         self.has_marked_watched = false;
         self.save_in_flight = false;
         self.last_saved_position = -1.0;
@@ -1174,20 +1206,47 @@ impl App {
                         }
                     }
                 }
-                Msg::HlsVariantResolved { recording, result } => match result {
-                    Ok(url) => {
-                        self.start_now_playing(
-                            &url.clone(),
+                Msg::HlsVariantResolved {
+                    recording,
+                    result,
+                    ends_at,
+                } => match result {
+                    Ok(stream) => {
+                        let (url, growing) = match stream {
+                            api::recordings::InProgressStream::Raw {
+                                url,
+                                first_pts,
+                                size,
+                                duration,
+                            } => (
+                                url.clone(),
+                                Some(crate::player::GrowingSource {
+                                    url,
+                                    first_pts,
+                                    started_at: recording.created_at as f64 / 1000.0,
+                                    size,
+                                    duration,
+                                }),
+                            ),
+                            api::recordings::InProgressStream::Hls(url) => (url, None),
+                        };
+                        self.start_now_playing_from(
+                            &url,
+                            growing,
                             NowPlaying {
                                 id: recording.id.clone(),
                                 title: recording.title.clone(),
                                 file_path: None,
                                 commercials: recording.commercials.clone(),
-                                manifest_url: Some(url),
+                                manifest_url: Some(url.clone()),
                                 resume_time: recording.playback_time,
                                 recording_kind: Some(recording.recording_kind()),
                                 live: false,
                                 too_short: recording.too_short(),
+                                in_progress: Some(crate::state::now_playing::InProgress {
+                                    started_at: recording.created_at as f64 / 1000.0,
+                                    ends_at: ends_at.map(|t| t as f64),
+                                }),
                             },
                         );
                     }
@@ -3025,6 +3084,7 @@ impl eframe::App for App {
         if let (Some(now_playing), Ok(player)) = (&self.now_playing, &self.player) {
             let length = player.duration_secs().unwrap_or(0.0);
             if !now_playing.live
+                && now_playing.in_progress.is_none()
                 && length < api::types::MIN_RECORDING_SECS
                 && player.eof_reached()
                 && self.player_on_current_file()
@@ -3037,6 +3097,13 @@ impl eframe::App for App {
                 crate::logline!("{message}");
                 self.error_notice = Some(message);
                 self.stop_playback(ctx);
+            }
+        }
+        if let (Some(_), Ok(player)) = (&self.now_playing, &self.player) {
+            // A jump in an in-progress recording finishing (see
+            // `player::growing`): keep frames coming until it lands.
+            if player.tick() {
+                ctx.request_repaint_after(Duration::from_millis(50));
             }
         }
         if self.now_playing.is_some() && self.player_on_current_file() {

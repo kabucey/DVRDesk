@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use crate::player::captions::{CaptionKind, CaptionMode, CaptionTrack};
 use crate::player::Player;
 use crate::player::{commercial_skip, keybindings};
-use crate::state::now_playing::NowPlaying;
+use crate::state::now_playing::{LiveLag, NowPlaying};
 use crate::state::settings::{KeybindingsConfig, SkipIntervalsConfig};
 use crate::theme;
 use crate::ui::kit::{self, icon};
@@ -1112,6 +1112,72 @@ fn top_band(ui: &mut egui::Ui, band: egui::Rect, view: &View, action: &mut Playe
     );
 }
 
+/// "LIVE" above the right end of the timeline, for a recording still in
+/// progress: jumps to the live edge, or shows in red once there.
+fn live_button(ui: &mut egui::Ui, timeline: egui::Rect, lag: LiveLag, player: &Player) {
+    let p = theme::palette();
+    let at_live = lag.at_live();
+    let font = egui::FontId::new(12.0, egui::FontFamily::Proportional);
+    let galley = ui
+        .painter()
+        .layout_no_wrap("LIVE".to_string(), font, egui::Color32::WHITE);
+    let size = galley.size() + egui::vec2(16.0, 8.0);
+    let rect = egui::Rect::from_min_size(
+        egui::pos2(timeline.right() - size.x, timeline.top() - size.y - 4.0),
+        size,
+    );
+    let resp = ui.interact(rect, ui.id().with("hud_live_button"), egui::Sense::click());
+    let resp = if at_live {
+        resp.on_hover_text("Watching live")
+    } else {
+        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(format!("{} behind. Jump to live.", fmt_secs(lag.secs)))
+    };
+    let fill = if at_live {
+        p.danger
+    } else if resp.is_pointer_button_down_on() {
+        hud_white(80)
+    } else if resp.hovered() {
+        hud_white(56)
+    } else {
+        egui::Color32::from_black_alpha(140)
+    };
+    ui.painter().rect_filled(rect, theme::small_radius(), fill);
+    let text = if at_live { egui::Color32::WHITE } else { hud_white(230) };
+    ui.painter()
+        .galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text);
+    if resp.clicked() && !at_live {
+        jump_to_live(player, lag.edge);
+    }
+}
+
+/// Seeks an in-progress recording to just short of its live edge — never
+/// past what mpv has loaded, which can trail the wall-clock estimate.
+fn jump_to_live(player: &Player, edge: f64) {
+    player.seek(clamp_to_loaded(player, (edge - LIVE_EDGE_MARGIN_SECS).max(0.0)));
+}
+
+/// For an in-progress recording the timeline runs to the wall-clock live
+/// edge, which can sit past what mpv has loaded; seeks stop short of that.
+fn clamp_to_loaded(player: &Player, target: f64) -> f64 {
+    match player.duration_secs().filter(|d| *d > 0.0) {
+        Some(dur) => target.min((dur - LIVE_EDGE_MARGIN_SECS).max(0.0)),
+        None => target,
+    }
+}
+
+/// Where playback sits against an in-progress recording's live edge.
+fn live_lag(view: &View, pos: f64) -> Option<LiveLag> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    view.now_playing.in_progress?.lag(now, pos)
+}
+
+/// How far short of the live edge "jump to live" lands, leaving the next
+/// HLS segments time to appear before playback reaches them.
+const LIVE_EDGE_MARGIN_SECS: f64 = 10.0;
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum RightItem {
     Captions,
@@ -1154,13 +1220,21 @@ fn bottom_band(
     let pos = player.position_secs().unwrap_or(0.0);
     let dur = player.duration_secs().unwrap_or(0.0);
 
-    // Row 1: elapsed | scrubber | duration.
-    if dur > 0.0 {
+    // Row 1: elapsed | scrubber | duration. For a recording still in
+    // progress the timeline runs to the live edge instead, and the right
+    // label says how far behind it playback is.
+    let lag = live_lag(view, pos);
+    if lag.is_some() {
+        // The edge moves on even while paused, with nothing else repainting.
+        ctx.request_repaint_after(Duration::from_secs(1));
+    }
+    let span = lag.map_or(dur, |l| l.edge.max(dur).max(pos));
+    if span > 0.0 {
         let font = egui::FontId::monospace(13.0);
         let time_w = ui
             .painter()
             .layout_no_wrap(
-                if dur >= 3600.0 { "00:00:00" } else { "00:00" }.to_string(),
+                if span >= 3600.0 { "-00:00:00" } else { "-00:00" }.to_string(),
                 font.clone(),
                 egui::Color32::WHITE,
             )
@@ -1173,19 +1247,64 @@ fn bottom_band(
             font.clone(),
             hud_white(230),
         );
-        ui.painter().text(
-            row1.right_center(),
-            egui::Align2::RIGHT_CENTER,
-            fmt_secs(dur),
-            font,
-            hud_white(230),
+        let right = egui::Rect::from_min_max(
+            egui::pos2(row1.right() - time_w, row1.top()),
+            row1.right_bottom(),
         );
+        match lag {
+            None => {
+                ui.painter().text(
+                    right.right_center(),
+                    egui::Align2::RIGHT_CENTER,
+                    fmt_secs(dur),
+                    font,
+                    hud_white(230),
+                );
+            }
+            Some(lag) => {
+                let (text, color, tip) = if lag.at_live() {
+                    ("LIVE".to_string(), p.danger, "Watching live. Still recording.".to_string())
+                } else {
+                    (
+                        format!("-{}", fmt_secs(lag.secs)),
+                        p.warn,
+                        format!("{} behind live. Click to jump to live.", fmt_secs(lag.secs)),
+                    )
+                };
+                let resp = ui
+                    .interact(right, ui.id().with("hud_live_edge"), egui::Sense::click())
+                    .on_hover_text(tip);
+                let resp = if lag.at_live() {
+                    resp
+                } else {
+                    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+                };
+                let color = if resp.hovered() && !lag.at_live() {
+                    crate::theme::mix(color, egui::Color32::WHITE, 0.25)
+                } else {
+                    color
+                };
+                ui.painter().text(
+                    right.right_center(),
+                    egui::Align2::RIGHT_CENTER,
+                    text,
+                    font,
+                    color,
+                );
+                if resp.clicked() && !lag.at_live() {
+                    jump_to_live(player, lag.edge);
+                }
+            }
+        }
         let bar = egui::Rect::from_min_max(
             egui::pos2(row1.left() + time_w + 12.0, row1.top()),
-            egui::pos2(row1.right() - time_w - 12.0, row1.bottom()),
+            egui::pos2(right.left() - 12.0, row1.bottom()),
         );
         if bar.width() > 20.0 {
-            scrubber(ctx, ui, bar, view, pos, dur, ad_blocks);
+            scrubber(ctx, ui, bar, view, pos, span, lag, ad_blocks);
+        }
+        if let Some(lag) = lag {
+            live_button(ui, row1, lag, player);
         }
     }
 
@@ -1470,6 +1589,7 @@ fn bottom_band(
 
 /// Click-or-drag seek bar in `hit`: a 4px track, accent progress, warn
 /// segments for commercials and a handle while hovered or dragged.
+#[allow(clippy::too_many_arguments)]
 fn scrubber(
     ctx: &egui::Context,
     ui: &mut egui::Ui,
@@ -1477,6 +1597,7 @@ fn scrubber(
     view: &View,
     pos: f64,
     dur: f64,
+    lag: Option<LiveLag>,
     ad_blocks: &[(f64, f64)],
 ) {
     let p = theme::palette();
@@ -1493,11 +1614,43 @@ fn scrubber(
     let painter = ui.painter();
     painter.rect_filled(track, radius, hud_white(64));
     let playhead_x = x_at(pos);
+    let buffered = view.player.cached_ranges();
     painter.rect_filled(
         egui::Rect::from_min_max(track.left_top(), egui::pos2(playhead_x, track.bottom())),
         radius,
         p.accent,
     );
+    // The stretch between the playhead and the live edge: what you're
+    // behind by, ending in a live-edge marker.
+    if let Some(lag) = lag {
+        let edge_x = x_at(lag.edge);
+        if !lag.at_live() {
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(playhead_x, track.top()),
+                    egui::pos2(edge_x, track.bottom()),
+                ),
+                0.0,
+                p.warn.gamma_multiply(0.45),
+            );
+        }
+        painter.circle_filled(egui::pos2(edge_x, track.center().y), 3.5, p.danger);
+    }
+    // What's already downloaded ahead of the playhead: skips that land in
+    // it are instant.
+    for &(start, end) in &buffered {
+        let (left, right) = (x_at(start.max(pos)), x_at(end));
+        if right > left + 1.0 {
+            painter.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(left, track.top()),
+                    egui::pos2(right, track.bottom()),
+                ),
+                0.0,
+                hud_white(110),
+            );
+        }
+    }
     for &(start, end) in ad_blocks {
         let (left, right) = (x_at(start), x_at(end));
         let seg = egui::Rect::from_min_max(
@@ -1513,14 +1666,21 @@ fn scrubber(
     if response.clicked() || response.dragged() {
         if let Some(interact_pos) = response.interact_pointer_pos() {
             let frac = ((interact_pos.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
-            view.player.seek(frac * dur);
+            let target = frac * dur;
+            view.player.seek(if lag.is_some() {
+                clamp_to_loaded(view.player, target)
+            } else {
+                target
+            });
         }
     }
     if let Some(hover) = response.hover_pos() {
         let frac = ((hover.x - track.left()) / track.width()).clamp(0.0, 1.0) as f64;
         let t = frac * dur;
         // Skipped for live: there's nothing behind the playhead to show.
-        let tex = if view.now_playing.live {
+        // And for a recording still in progress, whose raw file the
+        // thumbnailer could only read from the start.
+        let tex = if view.now_playing.live || view.now_playing.in_progress.is_some() {
             None
         } else {
             view.player

@@ -25,7 +25,10 @@ pub enum Msg {
     /// the URL is known, without needing to hold or re-fetch it separately.
     HlsVariantResolved {
         recording: Box<crate::api::types::Recording>,
-        result: Result<String, String>,
+        result: Result<crate::api::recordings::InProgressStream, String>,
+        /// Unix seconds the recording is scheduled to stop, from the file's
+        /// details (`JobTime + JobDuration`); `None` if they couldn't be read.
+        ends_at: Option<i64>,
     },
     /// Text for the recording details / debug log dialog.
     FileInfoLoaded {

@@ -286,6 +286,73 @@ pub async fn fetch_file_details(
     serde_json::from_str(&text).map_err(|e| format!("Failed to parse file details: {e}"))
 }
 
+/// How an in-progress recording will be played.
+#[derive(Debug, Clone)]
+pub enum InProgressStream {
+    /// From the raw file (`direct_play_url`), read far ahead at network
+    /// speed; see `player::growing`. Numbers from the DVR's `mediainfo.json`.
+    Raw {
+        url: String,
+        /// Timestamp of the first frame, in seconds.
+        first_pts: f64,
+        size: u64,
+        duration: f64,
+    },
+    /// The DVR's HLS (see `resolve_hls_variant_url`): the fallback when the
+    /// file's media info can't be read.
+    Hls(String),
+}
+
+/// Picks the raw file when its media info reads cleanly, else HLS.
+pub async fn resolve_in_progress_stream(
+    server_url: &str,
+    recording_id: &str,
+) -> Result<InProgressStream, String> {
+    match fetch_media_info(server_url, recording_id).await {
+        Ok((first_pts, size, duration)) => Ok(InProgressStream::Raw {
+            url: direct_play_url(server_url, recording_id),
+            first_pts,
+            size,
+            duration,
+        }),
+        Err(e) => {
+            crate::logline!("media info for in-progress {recording_id}: {e}; using HLS");
+            resolve_hls_variant_url(server_url, recording_id)
+                .await
+                .map(InProgressStream::Hls)
+        }
+    }
+}
+
+/// (first timestamp, size in bytes, duration) of a recording's file, from
+/// the DVR's ffprobe of it (`/dvr/files/{id}/mediainfo.json`).
+async fn fetch_media_info(server_url: &str, recording_id: &str) -> Result<(f64, u64, f64), String> {
+    let text = fetch_text(server_url, &format!("/dvr/files/{recording_id}/mediainfo.json")).await?;
+    let v: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("Failed to parse media info: {e}"))?;
+    let format = v.get("format").ok_or("media info has no format")?;
+    let num = |key: &str| -> Option<f64> {
+        let f = format.get(key)?;
+        f.as_f64().or_else(|| f.as_str()?.parse().ok())
+    };
+    match (num("start_time"), num("size"), num("duration")) {
+        (Some(start), Some(size), Some(duration)) if size > 0.0 && duration > 0.0 => {
+            Ok((start, size as u64, duration))
+        }
+        _ => Err("media info is missing start time, size or duration".to_string()),
+    }
+}
+
+/// When an in-progress recording is scheduled to stop, in unix seconds —
+/// the file's `JobTime + JobDuration` (padding included). The list
+/// endpoints don't carry it, and an in-progress file's `Duration` is 0.
+pub async fn fetch_scheduled_end(server_url: &str, recording_id: &str) -> Option<i64> {
+    let details = fetch_file_details(server_url, recording_id).await.ok()?;
+    let start = details.get("JobTime")?.as_i64()?;
+    let duration = details.get("JobDuration")?.as_i64()?;
+    Some(start + duration)
+}
+
 /// The DVR's recording log for a file — the admin page's "View Debug Log".
 /// Empty for some recordings, which the caller shows as such.
 pub async fn fetch_file_log(server_url: &str, recording_id: &str) -> Result<String, String> {

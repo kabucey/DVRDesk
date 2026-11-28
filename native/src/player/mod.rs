@@ -1,5 +1,6 @@
 pub mod captions;
 pub mod commercial_skip;
+pub mod growing;
 pub mod keybindings;
 pub mod mpv_sys;
 pub mod render;
@@ -7,7 +8,10 @@ pub mod thumbs;
 
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+pub use growing::GrowingSource;
+use growing::Growing;
 
 use mpv_sys::{MpvApi, MpvHandle, MpvRenderContext};
 
@@ -25,6 +29,25 @@ pub struct Player {
     /// `render_ctx` — `Drop` frees the context before fields are dropped.
     /// Double-boxed for a thin pointer to hand mpv as the callback ctx.
     _on_frame: Box<OnFrame>,
+    /// Set while playing an in-progress recording from its raw file (see
+    /// `growing`): positions and seeks then go through it.
+    growing: Mutex<Option<Growing>>,
+    /// The last seek's target and when it was made. While mpv is seeking
+    /// it reports a placeholder position (0, or nothing), which made the
+    /// timeline jump back to the start for a frame on every skip; the
+    /// target is reported instead until the seek lands.
+    seek_target: Mutex<Option<(f64, std::time::Instant)>>,
+}
+
+/// Longest a seek's target stands in for the position, in case mpv never
+/// reports the seek as done.
+const SEEK_SETTLE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Unix seconds now.
+fn unix_now() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64())
 }
 
 type OnFrame = Box<dyn Fn() + Send + Sync>;
@@ -68,6 +91,13 @@ impl Player {
             // mpv's yt-dlp fallback for URLs it can't open: never useful for
             // a DVR stream, and it spent ~2 s on each failed load first.
             set_option(api, handle, "ytdl", "no");
+            // Read well ahead so skipping forward lands in data already
+            // downloaded: up to 10 minutes, bounded by memory at high
+            // bitrates. The back buffer keeps short skips back instant too.
+            set_option(api, handle, "cache", "yes");
+            set_option(api, handle, "cache-secs", "600");
+            set_option(api, handle, "demuxer-max-bytes", "768MiB");
+            set_option(api, handle, "demuxer-max-back-bytes", "256MiB");
             if let Some(path) = log_file {
                 set_option(api, handle, "log-file", &path.to_string_lossy());
             }
@@ -99,11 +129,14 @@ impl Player {
                 handle,
                 render_ctx,
                 _on_frame: on_frame,
+                growing: Mutex::new(None),
+                seek_target: Mutex::new(None),
             })
         }
     }
 
     pub fn load_url(&self, url: &str) {
+        *self.growing.lock().unwrap() = None;
         unsafe {
             let load = CString::new("loadfile").unwrap();
             let uri = CString::new(url).unwrap_or_else(|_| CString::new("").unwrap());
@@ -118,10 +151,113 @@ impl Player {
         }
     }
 
+    /// Plays an in-progress recording from its raw file, starting at
+    /// `start_secs` of recording time. `path()` then reports `src.url`.
+    pub fn load_growing(&self, src: GrowingSource, start_secs: f64) {
+        let mut g = Growing::new(src);
+        let url = g.plan(g.clamp(start_secs, unix_now()), 0);
+        self.open_slice(&url);
+        *self.growing.lock().unwrap() = Some(g);
+        unsafe {
+            set_property_runtime(self.api, self.handle, "pause", "no");
+        }
+    }
+
+    /// `loadfile` for a slice of a growing file, keeping the stream's own
+    /// timestamps so any slice maps back to recording time. Leaves pause
+    /// alone, so a jump while paused stays paused.
+    fn open_slice(&self, url: &str) {
+        unsafe {
+            let args: Vec<CString> = ["loadfile", url, "replace", "-1", "rebase-start-time=no"]
+                .iter()
+                .map(|a| CString::new(*a).unwrap_or_default())
+                .collect();
+            let mut argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
+            argv.push(std::ptr::null());
+            (self.api.command)(self.handle, argv.as_ptr());
+        }
+    }
+
+    /// mpv's buffered ranges in its own timestamps.
+    fn raw_cached_ranges(&self) -> Vec<(f64, f64)> {
+        unsafe { get_string(self.api, self.handle, "demuxer-cache-state") }
+            .map(|s| growing::parse_ranges(&s))
+            .unwrap_or_default()
+    }
+
+    /// Ranges already downloaded, in playback seconds, for the timeline.
+    pub fn cached_ranges(&self) -> Vec<(f64, f64)> {
+        let ranges = self.raw_cached_ranges();
+        match &*self.growing.lock().unwrap() {
+            None => ranges,
+            Some(g) if g.load.wrapped.is_some() => ranges
+                .into_iter()
+                .map(|(a, b)| (g.rec_secs(a), g.rec_secs(b)))
+                .collect(),
+            Some(_) => Vec::new(),
+        }
+    }
+
+    /// Per-frame bookkeeping for a growing file: anchors each new slice
+    /// once mpv has read from it, reopens one that landed past its target,
+    /// and makes the exact seek once the target has been read. Returns
+    /// whether it's still working, so the caller keeps repainting.
+    pub fn tick(&self) -> bool {
+        let mut guard = self.growing.lock().unwrap();
+        let Some(g) = guard.as_mut() else {
+            return false;
+        };
+        if g.load.settled {
+            return false;
+        }
+        if self.raw_path().as_deref() != Some(g.load.url.as_str()) {
+            // A load that never starts is reported by `take_load_error`;
+            // stop waiting on it here either way.
+            if g.load.since.elapsed() > growing::WAIT_TIMEOUT * 3 {
+                g.load.settled = true;
+                return false;
+            }
+            return true;
+        }
+        let ranges = self.raw_cached_ranges();
+        let Some(&(first, _)) = ranges.first() else {
+            return true;
+        };
+        if g.load.wrapped.is_none() && g.observe_start(first) {
+            let (target, retries) = (g.load.target, g.load.retries + 1);
+            let url = g.plan(target, retries);
+            self.open_slice(&url);
+            return true;
+        }
+        let target = g.load.target;
+        let end = ranges.iter().map(|r| g.rec_secs(r.1)).fold(f64::MIN, f64::max);
+        let pos = unsafe { get_double(self.api, self.handle, "time-pos") }.map(|r| g.rec_secs(r));
+        match pos {
+            Some(p) if (p - target).abs() <= 1.5 => g.load.settled = true,
+            Some(_) if end >= target + 1.0 => {
+                unsafe {
+                    set_property_runtime(self.api, self.handle, "time-pos", &g.raw_for(target).to_string());
+                }
+                g.load.settled = true;
+            }
+            // The download stalled short of the target: open it there.
+            _ if g.load.since.elapsed() > growing::WAIT_TIMEOUT && g.load.retries < 2 => {
+                let retries = g.load.retries + 1;
+                let url = g.plan(target, retries);
+                self.open_slice(&url);
+            }
+            // Out of retries: play from wherever it got to.
+            _ if g.load.since.elapsed() > growing::WAIT_TIMEOUT => g.load.settled = true,
+            _ => {}
+        }
+        true
+    }
+
     /// Actually releases the current file (closes the underlying DVR
     /// session/connection) rather than just pausing — pausing alone leaves
     /// the network stream and decoder held open.
     pub fn stop(&self) {
+        *self.growing.lock().unwrap() = None;
         unsafe {
             let stop = CString::new("stop").unwrap();
             let argv = [stop.as_ptr(), std::ptr::null()];
@@ -133,6 +269,45 @@ impl Player {
     /// property setter parses the numeric value directly, no separate
     /// double-typed setter needed.
     pub fn seek(&self, secs: f64) {
+        let mut guard = self.growing.lock().unwrap();
+        let target = match guard.as_ref() {
+            Some(g) => g.clamp(secs, unix_now()),
+            None => secs.max(0.0),
+        };
+        *self.seek_target.lock().unwrap() = Some((target, std::time::Instant::now()));
+        if let Some(g) = guard.as_mut() {
+            let ranges: Vec<(f64, f64)> = if g.load.wrapped.is_some() {
+                self.raw_cached_ranges()
+                    .into_iter()
+                    .map(|(a, b)| (g.rec_secs(a), g.rec_secs(b)))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            // Inside what's downloaded (short of the end, still filling):
+            // an ordinary, instant seek.
+            let cached = ranges.iter().any(|&(a, b)| target >= a && target <= b - 0.5);
+            // Just past it: the download gets there in a moment, and `tick`
+            // seeks once it has.
+            let soon = ranges
+                .iter()
+                .any(|&(a, b)| target >= a && target <= b + growing::WAIT_AHEAD_SECS);
+            g.load.target = target;
+            g.load.since = std::time::Instant::now();
+            if cached {
+                g.load.settled = true;
+                unsafe {
+                    set_property_runtime(self.api, self.handle, "time-pos", &g.raw_for(target).to_string());
+                }
+            } else if soon {
+                g.load.settled = false;
+            } else {
+                let url = g.plan(target, 0);
+                self.open_slice(&url);
+            }
+            return;
+        }
+        drop(guard);
         unsafe {
             set_property_runtime(self.api, self.handle, "time-pos", &secs.to_string());
         }
@@ -158,10 +333,40 @@ impl Player {
     }
 
     pub fn position_secs(&self) -> Option<f64> {
-        unsafe { get_double(self.api, self.handle, "time-pos") }
+        let pos = self.reported_position();
+        let mut pending = self.seek_target.lock().unwrap();
+        if let Some((target, at)) = *pending {
+            // Until mpv is done seeking and reports a position at the
+            // target (right after the command it may not have started yet).
+            let seeking = unsafe { get_flag(self.api, self.handle, "seeking") }.unwrap_or(false);
+            let landed = pos.is_some_and(|p| (p - target).abs() <= 3.0);
+            if (seeking || !landed) && at.elapsed() < SEEK_SETTLE {
+                return Some(target);
+            }
+            *pending = None;
+        }
+        pos
     }
 
+    /// The position as mpv reports it, in playback seconds.
+    fn reported_position(&self) -> Option<f64> {
+        let raw = unsafe { get_double(self.api, self.handle, "time-pos") };
+        match &*self.growing.lock().unwrap() {
+            None => raw,
+            // Mid-jump the playhead shows where it's going, never the
+            // reopening file's placeholder 0 (which would also be saved as
+            // the resume point).
+            Some(g) if !g.load.settled => Some(g.load.target),
+            Some(g) => raw.map(|r| g.rec_secs(r)),
+        }
+    }
+
+    /// `None` for a growing file: mpv only knows how much it has read, and
+    /// the overlay works from the live edge instead.
     pub fn duration_secs(&self) -> Option<f64> {
+        if self.growing.lock().unwrap().is_some() {
+            return None;
+        }
         unsafe { get_double(self.api, self.handle, "duration") }
     }
 
@@ -203,6 +408,16 @@ impl Player {
     /// file until mpv starts the new one — `position_secs`/`duration_secs`
     /// meanwhile still describe the old file.
     pub fn path(&self) -> Option<String> {
+        let path = self.raw_path()?;
+        if path.starts_with("slice://") {
+            if let Some(g) = &*self.growing.lock().unwrap() {
+                return Some(g.src.url.clone());
+            }
+        }
+        Some(path)
+    }
+
+    fn raw_path(&self) -> Option<String> {
         unsafe { get_string(self.api, self.handle, "path") }
     }
 

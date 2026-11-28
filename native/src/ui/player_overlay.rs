@@ -682,7 +682,12 @@ fn hud_layout(viewport: egui::Rect) -> HudLayout {
 
 fn hud_layout_for(viewport: egui::Rect, compact: bool) -> HudLayout {
     let h = viewport.height();
-    let top_h = (if compact { TOP_BAND_H_COMPACT } else { TOP_BAND_H }).min(h * 0.35);
+    let top_h = (if compact {
+        TOP_BAND_H_COMPACT
+    } else {
+        TOP_BAND_H
+    })
+    .min(h * 0.35);
     let bottom_h = BOTTOM_BAND_H.min(h * 0.5);
     HudLayout {
         video: viewport,
@@ -754,11 +759,19 @@ impl<'a> HudButton<'a> {
         self
     }
 
-    fn galleys(&self, ui: &egui::Ui) -> (std::sync::Arc<egui::Galley>, Option<std::sync::Arc<egui::Galley>>) {
+    fn galleys(
+        &self,
+        ui: &egui::Ui,
+    ) -> (
+        std::sync::Arc<egui::Galley>,
+        Option<std::sync::Arc<egui::Galley>>,
+    ) {
         let color = self.tint.unwrap_or(egui::Color32::WHITE);
-        let glyph = ui
-            .painter()
-            .layout_no_wrap(self.glyph.to_string(), egui::FontId::proportional(18.0), color);
+        let glyph = ui.painter().layout_no_wrap(
+            self.glyph.to_string(),
+            egui::FontId::proportional(18.0),
+            color,
+        );
         let label = self.label.map(|t| {
             ui.painter()
                 .layout_no_wrap(t.to_string(), egui::FontId::proportional(13.0), color)
@@ -782,7 +795,11 @@ impl<'a> HudButton<'a> {
         });
         if ui.is_rect_visible(rect) {
             if resp.hovered() || resp.has_focus() {
-                let alpha = if resp.is_pointer_button_down_on() { 64 } else { 36 };
+                let alpha = if resp.is_pointer_button_down_on() {
+                    64
+                } else {
+                    36
+                };
                 ui.painter()
                     .rect_filled(rect, theme::small_radius(), hud_white(alpha));
             }
@@ -813,7 +830,12 @@ impl<'a> HudButton<'a> {
 }
 
 /// Opens `add_contents` as a menu above `resp` when it's clicked.
-fn hud_menu(ui: &egui::Ui, id: egui::Id, resp: &egui::Response, add_contents: impl FnOnce(&mut egui::Ui)) {
+fn hud_menu(
+    ui: &egui::Ui,
+    id: egui::Id,
+    resp: &egui::Response,
+    add_contents: impl FnOnce(&mut egui::Ui),
+) {
     if resp.clicked() {
         ui.ctx().memory_mut(|m| m.toggle_popup(id));
     }
@@ -911,9 +933,16 @@ fn body(
     // when the user has bound that letter to something in Settings.
     if !ctx.wants_keyboard_input() {
         let bound = |letter: &str| {
-            [&kb.skip_forward, &kb.skip_back, &kb.fast_forward, &kb.fast_reverse, &kb.play_pause, &kb.close]
-                .iter()
-                .any(|keys| keys.iter().any(|k| k.eq_ignore_ascii_case(letter)))
+            [
+                &kb.skip_forward,
+                &kb.skip_back,
+                &kb.fast_forward,
+                &kb.fast_reverse,
+                &kb.play_pause,
+                &kb.close,
+            ]
+            .iter()
+            .any(|keys| keys.iter().any(|k| k.eq_ignore_ascii_case(letter)))
         };
         let (fkey, ckey) = (!bound("f"), !bound("c"));
         let (fs, cc) = ctx.input_mut(|i| {
@@ -950,7 +979,10 @@ fn body(
                 order.push(CaptionMode::PyCaptions);
             }
             if order.len() > 1 {
-                let at = order.iter().position(|m| *m == view.caption_mode).unwrap_or(0);
+                let at = order
+                    .iter()
+                    .position(|m| *m == view.caption_mode)
+                    .unwrap_or(0);
                 action.new_caption_mode = Some(order[(at + 1) % order.len()]);
             }
         }
@@ -970,17 +1002,15 @@ fn body(
     let layout = hud_layout_for(viewport, compact);
 
     let pointer = ctx.input(|i| i.pointer.latest_pos());
-    let over_band = pointer.is_some_and(|pos| layout.top.contains(pos) || layout.bottom.contains(pos));
+    let over_band =
+        pointer.is_some_and(|pos| layout.top.contains(pos) || layout.bottom.contains(pos));
     let wanted = view.keep_controls_visible
         || controls_active_since.elapsed() < CONTROLS_HIDE_DELAY
         || player.paused()
         || over_band
         || popup_open;
-    let fade = ctx.animate_bool_with_time(
-        egui::Id::new(("player_hud_fade", view.pip)),
-        wanted,
-        0.15,
-    );
+    let fade =
+        ctx.animate_bool_with_time(egui::Id::new(("player_hud_fade", view.pip)), wanted, 0.15);
 
     ui.painter()
         .rect_filled(layout.video, 0.0, egui::Color32::BLACK);
@@ -1001,7 +1031,10 @@ fn body(
     } else {
         // The PIP window opens at this size (see `show`).
         ctx.data_mut(|d| {
-            d.insert_temp(egui::Id::new("player_docked_video_size"), layout.video.size())
+            d.insert_temp(
+                egui::Id::new("player_docked_video_size"),
+                layout.video.size(),
+            )
         });
         // A click pauses, a double-click goes fullscreen. The double-click's
         // first click must not pause, so a lone click waits out the
@@ -1067,7 +1100,10 @@ fn top_band(ui: &mut egui::Ui, band: egui::Rect, view: &View, action: &mut Playe
         egui::pos2(inner.right() - 32.0, inner.top()),
         egui::vec2(32.0, 32.0),
     );
-    if HudButton::new("close", icon::CLOSE, "Close").show(ui, close).clicked() {
+    if HudButton::new("close", icon::CLOSE, "Close")
+        .show(ui, close)
+        .clicked()
+    {
         action.close = true;
     }
 
@@ -1113,10 +1149,12 @@ fn top_band(ui: &mut egui::Ui, band: egui::Rect, view: &View, action: &mut Playe
 }
 
 /// "LIVE" above the right end of the timeline, for a recording still in
-/// progress: jumps to the live edge, or shows in red once there.
+/// progress that playback trails: jumps to the live edge. Hidden once
+/// caught up, where the right-hand time already reads LIVE.
 fn live_button(ui: &mut egui::Ui, timeline: egui::Rect, lag: LiveLag, player: &Player) {
-    let p = theme::palette();
-    let at_live = lag.at_live();
+    if lag.at_live() {
+        return;
+    }
     let font = egui::FontId::new(12.0, egui::FontFamily::Proportional);
     let galley = ui
         .painter()
@@ -1126,16 +1164,11 @@ fn live_button(ui: &mut egui::Ui, timeline: egui::Rect, lag: LiveLag, player: &P
         egui::pos2(timeline.right() - size.x, timeline.top() - size.y - 4.0),
         size,
     );
-    let resp = ui.interact(rect, ui.id().with("hud_live_button"), egui::Sense::click());
-    let resp = if at_live {
-        resp.on_hover_text("Watching live")
-    } else {
-        resp.on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text(format!("{} behind. Jump to live.", fmt_secs(lag.secs)))
-    };
-    let fill = if at_live {
-        p.danger
-    } else if resp.is_pointer_button_down_on() {
+    let resp = ui
+        .interact(rect, ui.id().with("hud_live_button"), egui::Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(format!("{} behind. Jump to live.", fmt_secs(lag.secs)));
+    let fill = if resp.is_pointer_button_down_on() {
         hud_white(80)
     } else if resp.hovered() {
         hud_white(56)
@@ -1143,10 +1176,12 @@ fn live_button(ui: &mut egui::Ui, timeline: egui::Rect, lag: LiveLag, player: &P
         egui::Color32::from_black_alpha(140)
     };
     ui.painter().rect_filled(rect, theme::small_radius(), fill);
-    let text = if at_live { egui::Color32::WHITE } else { hud_white(230) };
-    ui.painter()
-        .galley_with_override_text_color(rect.center() - galley.size() / 2.0, galley, text);
-    if resp.clicked() && !at_live {
+    ui.painter().galley_with_override_text_color(
+        rect.center() - galley.size() / 2.0,
+        galley,
+        hud_white(230),
+    );
+    if resp.clicked() {
         jump_to_live(player, lag.edge);
     }
 }
@@ -1154,7 +1189,10 @@ fn live_button(ui: &mut egui::Ui, timeline: egui::Rect, lag: LiveLag, player: &P
 /// Seeks an in-progress recording to just short of its live edge — never
 /// past what mpv has loaded, which can trail the wall-clock estimate.
 fn jump_to_live(player: &Player, edge: f64) {
-    player.seek(clamp_to_loaded(player, (edge - LIVE_EDGE_MARGIN_SECS).max(0.0)));
+    player.seek(clamp_to_loaded(
+        player,
+        (edge - LIVE_EDGE_MARGIN_SECS).max(0.0),
+    ));
 }
 
 /// For an in-progress recording the timeline runs to the wall-clock live
@@ -1234,7 +1272,12 @@ fn bottom_band(
         let time_w = ui
             .painter()
             .layout_no_wrap(
-                if span >= 3600.0 { "-00:00:00" } else { "-00:00" }.to_string(),
+                if span >= 3600.0 {
+                    "-00:00:00"
+                } else {
+                    "-00:00"
+                }
+                .to_string(),
                 font.clone(),
                 egui::Color32::WHITE,
             )
@@ -1263,7 +1306,11 @@ fn bottom_band(
             }
             Some(lag) => {
                 let (text, color, tip) = if lag.at_live() {
-                    ("LIVE".to_string(), p.danger, "Watching live. Still recording.".to_string())
+                    (
+                        "LIVE".to_string(),
+                        p.danger,
+                        "Watching live. Still recording.".to_string(),
+                    )
                 } else {
                     (
                         format!("-{}", fmt_secs(lag.secs)),
@@ -1538,7 +1585,10 @@ fn bottom_band(
                 }
                 if has_py
                     && ui
-                        .selectable_label(view.caption_mode == CaptionMode::PyCaptions, "Py-Captions")
+                        .selectable_label(
+                            view.caption_mode == CaptionMode::PyCaptions,
+                            "Py-Captions",
+                        )
                         .clicked()
                 {
                     action.new_caption_mode = Some(CaptionMode::PyCaptions);
@@ -1546,7 +1596,10 @@ fn bottom_band(
             }),
             RightItem::Speed => hud_menu(ui, menu_id, &resp, |ui| {
                 for s in SPEEDS {
-                    if ui.selectable_label(view.speed == s, speed_label(s)).clicked() {
+                    if ui
+                        .selectable_label(view.speed == s, speed_label(s))
+                        .clicked()
+                    {
                         action.new_speed = Some(s);
                     }
                 }
@@ -1557,7 +1610,11 @@ fn bottom_band(
                 }
             }
             RightItem::More => hud_menu(ui, menu_id, &resp, |ui| {
-                let stats = if view.show_stats { "Hide stats" } else { "Show stats" };
+                let stats = if view.show_stats {
+                    "Hide stats"
+                } else {
+                    "Show stats"
+                };
                 if ui.selectable_label(view.show_stats, stats).clicked() {
                     action.new_show_stats = Some(!view.show_stats);
                 }
@@ -1695,7 +1752,10 @@ fn scrubber(
 fn stats_overlay(ctx: &egui::Context, view: &View, p: &theme::Palette, layout: HudLayout) {
     egui::Area::new(egui::Id::new("player_stats_overlay"))
         .pivot(egui::Align2::RIGHT_TOP)
-        .fixed_pos(egui::pos2(layout.video.right() - 16.0, layout.top.bottom() + 8.0))
+        .fixed_pos(egui::pos2(
+            layout.video.right() - 16.0,
+            layout.top.bottom() + 8.0,
+        ))
         .order(egui::Order::Tooltip)
         .show(ctx, |ui| {
             egui::Frame::default()
@@ -1714,12 +1774,20 @@ fn stats_overlay(ctx: &egui::Context, view: &View, p: &theme::Palette, layout: H
                     stat_row(
                         ui,
                         "State",
-                        if view.player.paused() { "paused" } else { "playing" },
+                        if view.player.paused() {
+                            "paused"
+                        } else {
+                            "playing"
+                        },
                     );
                     stat_row(
                         ui,
                         "Dropped frames",
-                        &view.player.dropped_frames().map(|v| v.to_string()).unwrap_or_else(na),
+                        &view
+                            .player
+                            .dropped_frames()
+                            .map(|v| v.to_string())
+                            .unwrap_or_else(na),
                     );
                     stat_row(
                         ui,
@@ -1786,7 +1854,6 @@ fn stats_overlay(ctx: &egui::Context, view: &View, p: &theme::Palette, layout: H
                 });
         });
 }
-
 
 fn fmt_secs(total: f64) -> String {
     let total = total.max(0.0) as u64;
@@ -1884,7 +1951,10 @@ fn scrub_preview(
     });
     let card_w = thumb.map_or(56.0, |s| s.x) + 8.0;
     let card_h = thumb.map_or(0.0, |s| s.y + 4.0) + 22.0;
-    let left = (x - card_w / 2.0).clamp(screen.left() + 4.0, (screen.right() - card_w - 4.0).max(screen.left() + 4.0));
+    let left = (x - card_w / 2.0).clamp(
+        screen.left() + 4.0,
+        (screen.right() - card_w - 4.0).max(screen.left() + 4.0),
+    );
     // Above the bar when there's room, otherwise below it — the PIP controls
     // float along the top edge, where an above-card would be clipped.
     let above = bar.top() - card_h - 8.0;
@@ -1900,7 +1970,11 @@ fn scrub_preview(
     ));
     let p = theme::palette();
     painter.rect_filled(rect, theme::small_radius(), p.raised);
-    painter.rect_stroke(rect, theme::small_radius(), egui::Stroke::new(1.0_f32, p.border));
+    painter.rect_stroke(
+        rect,
+        theme::small_radius(),
+        egui::Stroke::new(1.0_f32, p.border),
+    );
     let mut y = rect.top() + 4.0;
     if let (Some(t), Some(size)) = (tex, thumb) {
         let img = egui::Rect::from_min_size(egui::pos2(rect.left() + 4.0, y), size);

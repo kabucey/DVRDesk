@@ -357,6 +357,15 @@ pub(super) fn playback(page: &mut Page, ui: &mut Ui, f: &mut Form) {
         }
     });
 
+    form::section(ui, "Controls");
+    page.state.persist_pending |= f.toggle(
+        ui,
+        "Keep player controls visible",
+        &mut page.settings.keep_player_controls_visible,
+        true,
+        Note::help("Otherwise they hide when the pointer is idle over the video."),
+    );
+
     form::section(ui, "Diagnostics");
     page.state.persist_pending |= f.toggle(
         ui,

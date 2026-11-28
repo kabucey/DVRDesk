@@ -79,6 +79,8 @@ pub struct PlayerOverlayAction {
     /// (`true`) or docks it back (`false`, also sent when the PIP window's
     /// own close button is used).
     pub new_pip: Option<bool>,
+    /// `Some` the frame the user pins (`true`) or unpins the controls.
+    pub new_keep_controls_visible: Option<bool>,
 }
 
 impl PlayerOverlayAction {
@@ -92,6 +94,7 @@ impl PlayerOverlayAction {
             || self.new_speed.is_some()
             || self.new_show_stats.is_some()
             || self.new_pip.is_some()
+            || self.new_keep_controls_visible.is_some()
     }
 
     fn merge(&mut self, other: PlayerOverlayAction) {
@@ -102,6 +105,9 @@ impl PlayerOverlayAction {
         self.new_speed = other.new_speed.or(self.new_speed);
         self.new_show_stats = other.new_show_stats.or(self.new_show_stats);
         self.new_pip = other.new_pip.or(self.new_pip);
+        self.new_keep_controls_visible = other
+            .new_keep_controls_visible
+            .or(self.new_keep_controls_visible);
     }
 }
 
@@ -132,6 +138,7 @@ pub struct PipState {
     keybindings: KeybindingsConfig,
     diagnostics_enabled: bool,
     show_stats: bool,
+    keep_controls_visible: bool,
     thumbs: Option<Arc<crate::player::thumbs::Thumbnails>>,
     controls_active_since: Instant,
     pending: PlayerOverlayAction,
@@ -152,6 +159,7 @@ pub fn new_pip_shared() -> PipShared {
         keybindings: KeybindingsConfig::default(),
         diagnostics_enabled: false,
         show_stats: false,
+        keep_controls_visible: false,
         thumbs: None,
         controls_active_since: Instant::now(),
         pending: PlayerOverlayAction::default(),
@@ -186,6 +194,7 @@ struct View<'a> {
     diagnostics_enabled: bool,
     show_stats: bool,
     pip: bool,
+    keep_controls_visible: bool,
     thumbs: &'a crate::player::thumbs::Thumbnails,
 }
 
@@ -204,6 +213,7 @@ pub fn show(
     diagnostics_enabled: bool,
     show_stats: bool,
     pip: bool,
+    keep_controls_visible: bool,
     controls_active_since: &mut Instant,
     thumbs: &Arc<crate::player::thumbs::Thumbnails>,
     pip_shared: &PipShared,
@@ -221,6 +231,7 @@ pub fn show(
         diagnostics_enabled,
         show_stats,
         pip,
+        keep_controls_visible,
         thumbs,
     };
     let mut action = PlayerOverlayAction::default();
@@ -269,6 +280,7 @@ pub fn show(
                 || s.speed != speed
                 || s.showing_skip_toast != showing_skip_toast
                 || s.show_stats != show_stats
+                || s.keep_controls_visible != keep_controls_visible
                 || s.player.is_none();
             if *controls_active_since > s.controls_active_since {
                 s.controls_active_since = *controls_active_since;
@@ -286,6 +298,7 @@ pub fn show(
             s.keybindings = player_keybindings.clone();
             s.diagnostics_enabled = diagnostics_enabled;
             s.show_stats = show_stats;
+            s.keep_controls_visible = keep_controls_visible;
             s.thumbs = Some(thumbs.clone());
             changed
         };
@@ -364,6 +377,7 @@ fn show_pip_window(pip_ctx: &egui::Context, shared: &PipShared) {
         diagnostics_enabled: s.diagnostics_enabled,
         show_stats: s.show_stats,
         pip: true,
+        keep_controls_visible: s.keep_controls_visible,
         thumbs,
     };
     let mut action = PlayerOverlayAction::default();
@@ -834,8 +848,16 @@ fn body(
     // Any pointer activity resets the idle clock — checked globally (not
     // scoped to a particular widget) since the whole point is "the user is
     // still around," not "the user is touching this specific control."
-    let pointer_active =
-        ctx.input(|i| i.pointer.is_moving() || i.pointer.any_click() || i.pointer.any_pressed());
+    // Movement is read from the per-frame position delta rather than
+    // `is_moving()`: that one needs a smoothed velocity built from several
+    // samples within 0.1s, which ordinary movement over the video often
+    // never produces, so the controls only came back on a click.
+    let pointer_active = ctx.input(|i| {
+        i.pointer.delta() != egui::Vec2::ZERO
+            || i.pointer.motion().is_some_and(|m| m != egui::Vec2::ZERO)
+            || i.pointer.any_click()
+            || i.pointer.any_pressed()
+    });
     if pointer_active {
         *controls_active_since = Instant::now();
     }
@@ -949,7 +971,8 @@ fn body(
 
     let pointer = ctx.input(|i| i.pointer.latest_pos());
     let over_band = pointer.is_some_and(|pos| layout.top.contains(pos) || layout.bottom.contains(pos));
-    let wanted = controls_active_since.elapsed() < CONTROLS_HIDE_DELAY
+    let wanted = view.keep_controls_visible
+        || controls_active_since.elapsed() < CONTROLS_HIDE_DELAY
         || player.paused()
         || over_band
         || popup_open;
@@ -1096,6 +1119,7 @@ enum RightItem {
     SkipAds,
     More,
     Pip,
+    Pin,
     Fullscreen,
 }
 
@@ -1208,6 +1232,20 @@ fn bottom_band(
                 if view.pip { icon::DOCK } else { icon::PIP },
                 &pip_tooltip,
             ),
+            RightItem::Pin => HudButton::new(
+                "pin",
+                if view.keep_controls_visible {
+                    icon::PIN
+                } else {
+                    icon::PIN_OFF
+                },
+                if view.keep_controls_visible {
+                    "Unpin controls"
+                } else {
+                    "Pin controls (keep them showing when the pointer is idle)"
+                },
+            )
+            .tint(view.keep_controls_visible, p.accent),
             RightItem::Fullscreen => HudButton::new(
                 "fullscreen",
                 if is_fullscreen {
@@ -1225,7 +1263,7 @@ fn bottom_band(
     };
 
     // Highest priority first; whatever doesn't fit on the left is dropped.
-    let mut items = vec![RightItem::Fullscreen, RightItem::Pip];
+    let mut items = vec![RightItem::Fullscreen, RightItem::Pip, RightItem::Pin];
     if view.diagnostics_enabled {
         items.push(RightItem::More);
     }
@@ -1414,6 +1452,11 @@ fn bottom_band(
             RightItem::Pip => {
                 if resp.clicked() {
                     action.new_pip = Some(!view.pip);
+                }
+            }
+            RightItem::Pin => {
+                if resp.clicked() {
+                    action.new_keep_controls_visible = Some(!view.keep_controls_visible);
                 }
             }
             RightItem::Fullscreen => {

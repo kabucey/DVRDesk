@@ -67,6 +67,8 @@ pub mod icon {
     pub const FOLDER: &str = "\u{F024B}"; // nf-md-folder
     pub const EYE: &str = "\u{F0208}"; // nf-md-eye
     pub const EYE_OFF: &str = "\u{F0209}"; // nf-md-eye_off
+    pub const PIN: &str = "\u{F0403}"; // nf-md-pin
+    pub const PIN_OFF: &str = "\u{F0404}"; // nf-md-pin_off
 }
 
 const ROW_HEIGHT: f32 = 36.0;

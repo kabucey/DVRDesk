@@ -85,6 +85,9 @@ impl Player {
             }
 
             set_option(api, handle, "vo", "libmpv");
+            // The app handles copy and paste through egui. mpv's Wayland clipboard
+            // backend eagerly reads new selections, consuming one-paste passwords.
+            set_option(api, handle, "clipboard-backends", "");
             set_option(api, handle, "hwdec", "auto-safe");
             set_option(api, handle, "keep-open", "yes");
             set_option(api, handle, "osc", "no");
